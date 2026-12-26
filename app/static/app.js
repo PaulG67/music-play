@@ -2994,27 +2994,39 @@
     ]);
   }
 
+  function playlistCountLabel(items) {
+    const count = (items || []).length;
+    if (!count) return "Keine Playlists";
+    return count === 1 ? "1 Playlist" : `${count} Playlists`;
+  }
+
   function syncPickList(idPrefix, items, selected) {
     const chosen = new Set((selected || ["all"]).map(String));
     const allOn = !selected || !selected.length || chosen.has("all");
+    const list = items || [];
     const rows = [
-      element("label", {}, [
+      element("label", { class: "sync-pick-row is-all" }, [
         element("input", { type: "checkbox", class: `${idPrefix}-all`, checked: allOn ? "checked" : null }),
-        element("span", { text: "Alle anzeigen" }),
+        element("span", { class: "sync-pick-name", text: "Alle Playlists" }),
       ]),
-      ...(items || []).map((item) =>
-        element("label", {}, [
+      ...list.map((item) =>
+        element("label", { class: "sync-pick-row" }, [
           element("input", {
             type: "checkbox",
             class: `${idPrefix}-item`,
             value: String(item.id),
             checked: allOn || chosen.has(String(item.id)) ? "checked" : null,
           }),
-          element("span", { text: item.name || "Playlist" }),
-          element("span", { class: "sync-count", text: item.song_count != null ? String(item.song_count) : "" }),
+          element("span", { class: "sync-pick-name", text: item.name || "Playlist", title: item.name || "Playlist" }),
+          item.song_count != null
+            ? element("span", { class: "sync-count", text: String(item.song_count) })
+            : null,
         ])
       ),
     ];
+    if (!list.length) {
+      rows.push(element("p", { class: "sync-pick-empty", text: "Keine Playlists auf diesem Server." }));
+    }
     const box = element("div", { class: "sync-pick", id: `${idPrefix}-box` }, rows);
     const allBox = box.querySelector(`.${idPrefix}-all`);
     const itemBoxes = () => [...box.querySelectorAll(`.${idPrefix}-item`)];
@@ -3038,6 +3050,29 @@
     const allBox = box.querySelector(`.${idPrefix}-all`);
     if (allBox && allBox.checked) return ["all"];
     return [...box.querySelectorAll(`.${idPrefix}-item`)].filter((input) => input.checked).map((input) => input.value);
+  }
+
+  function syncVisibilityGroup(id, title, icon, items, selected, shown) {
+    const group = element("section", { class: shown ? "sync-group" : "sync-group is-off" }, [
+      element("div", { class: "sync-group-head" }, [
+        element("span", { class: "sync-group-mark", html: icon }),
+        element("div", { class: "sync-group-titles" }, [
+          element("strong", { text: title }),
+          element("span", { text: playlistCountLabel(items) }),
+        ]),
+        element("label", { class: "sync-toggle", title: "In Playlists anzeigen" }, [
+          element("input", {
+            type: "checkbox",
+            id,
+            checked: shown ? "checked" : null,
+            onchange: (event) => group.classList.toggle("is-off", !event.target.checked),
+          }),
+          element("i"),
+        ]),
+      ]),
+      syncPickList(id, items, selected),
+    ]);
+    return group;
   }
 
   async function renderSync() {
@@ -3132,31 +3167,10 @@
           "Welche Playlists unter Playlists erscheinen. Downloads und die Mediathek ändern sich dadurch nicht.",
           ICONS.hub,
           [
-            element("div", { class: "settings-form" }, [
-              element("div", { class: "sync-source-row" }, [
-                element("strong", { text: "Music Play" }),
-                element("label", { class: "switch" }, [
-                  element("input", { type: "checkbox", id: "vis-local", checked: show.local !== false ? "checked" : null }),
-                  element("span", { text: "anzeigen" }),
-                ]),
-              ]),
-              syncPickList("vis-local", backendItems("musicplay"), selected.local),
-              element("div", { class: "sync-source-row" }, [
-                element("strong", { text: "Navidrome" }),
-                element("label", { class: "switch" }, [
-                  element("input", { type: "checkbox", id: "vis-navidrome", checked: show.navidrome !== false ? "checked" : null }),
-                  element("span", { text: "anzeigen" }),
-                ]),
-              ]),
-              syncPickList("vis-navidrome", backendItems("navidrome"), selected.navidrome),
-              element("div", { class: "sync-source-row" }, [
-                element("strong", { text: "Jellyfin" }),
-                element("label", { class: "switch" }, [
-                  element("input", { type: "checkbox", id: "vis-jellyfin", checked: show.jellyfin !== false ? "checked" : null }),
-                  element("span", { text: "anzeigen" }),
-                ]),
-              ]),
-              syncPickList("vis-jellyfin", backendItems("jellyfin"), selected.jellyfin),
+            element("div", { class: "sync-visibility" }, [
+              syncVisibilityGroup("vis-local", "Music Play", ICONS.disc, backendItems("musicplay"), selected.local, show.local !== false),
+              syncVisibilityGroup("vis-navidrome", "Navidrome", ICONS.sync, backendItems("navidrome"), selected.navidrome, show.navidrome !== false),
+              syncVisibilityGroup("vis-jellyfin", "Jellyfin", ICONS.eq, backendItems("jellyfin"), selected.jellyfin, show.jellyfin !== false),
               element("div", { class: "row-buttons" }, [
                 element("button", {
                   class: "chip solid",
