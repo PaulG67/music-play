@@ -4,8 +4,9 @@ YouTube Music als selbst gehostete Docker-App auf Unraid – bedienbar im Safari
 iPhone **und** über die Subsonic-Schnittstelle, an die sich [Amperfy](https://github.com/BLeeEZ/amperfy)
 direkt anhängt. Optional kombiniert sie Entdecken von YouTube Music mit deiner
 **Navidrome**-Bibliothek: Suche und Vorschläge von YouTube, Abspielen und Downloads von Navidrome.
-Optional übergibst du einen Titel an **MediaSync** auf demselben Unraid – inkl. Auswahl einer
-dortigen Playlist.
+Shazam, CSV und iPhone-Kurzbefehl laufen unter **Hub** in dieser App nach Navidrome.
+Die bisherigen Downloads aus der Suche bleiben. Optional kannst du weiter den alten
+MediaSync-Container anbinden.
 
 Die Funktionsliste orientiert sich an [SimpMusic](https://simpmusic.org). Wo eine native
 Android-App etwas kann, das ein Browser nicht kann, steht das unten klar dabei.
@@ -27,7 +28,7 @@ markierst, taucht in Amperfy auf und umgekehrt.
  Amperfy ────────►  /rest ┘     │      yt-dlp   ──► YouTube (nur wenn der Titel nicht in Navidrome liegt)
    (Subsonic)                     │              ├─ SQLite (Favoriten, Verlauf, Zuordnung)
                  │              ├─ Navidrome (Bibliothek, Playlists, Download, Wiedergabe)
-                 │              └─ MediaSync (optional: Download in Jellyfin-Playlist)
+                 │              └─ Hub (Shazam/CSV/YouTube → Navidrome; iPhone-Kurzbefehl)
                  └──────────────────────────────────────────┘
 ```
 
@@ -234,17 +235,22 @@ Alle Werte als Umgebungsvariablen, siehe `.env.example`:
 Ohne beschreibbaren Musikordner geht Wiedergabe aus Navidrome trotzdem – nur der Import
 nicht.
 
-### MediaSync
+### Hub (Shazam, CSV, iPhone)
 
-Downloads laufen über MediaSync: Suche, Dateiablage in der Bibliothek und
-Playlist-Zuordnung. Music Play schickt Interpret + Titel und die gewählte Playlist.
+Unter **Hub** importierst du Titel nach Navidrome, ohne YouTube Music durchsuchen zu müssen:
 
-1. MediaSync unter *Mehr → MediaSync* verbinden (URL der MediaSync-WebUI).
-2. Im Player **Download** tippen. Es erscheinen die **bestehenden Playlists** dort.
-3. Eine Playlist wählen, *Neue Playlist* anlegen oder nur in die Bibliothek legen.
+1. Shazam-Text (`Titel von Interpret`), CSV oder YouTube-Link einfügen — oder Datei ablegen.
+2. Ziel: Navidrome-Playlist oder nur Bibliothek.
+3. iPhone: Kurzbefehl `POST /api/tracks` mit Header `X-MediaSync-Token` und Body
+   `{"text": "Titel von Interpret", "async": true}`. Token und Standard-Playlist stehen
+   auf der Hub-Seite.
 
-MediaSync lädt mit der bei ihm eingestellten Quelle (YouTube, Usenet, MusiKat …)
-und legt die Datei in der Navidrome-/Jellyfin-Struktur ab.
+Suche, Player und **Nach Navidrome** in Music Play bleiben unverändert.
+
+### MediaSync (optional, alter Container)
+
+Falls der MediaSync-Hub-Container noch läuft, kannst du ihn unter *Konfig → MediaSync*
+weiter verbinden. Die Shazam-/CSV-Funktionen braucht er nicht mehr.
 
 ### `STREAM_MODE`
 
@@ -315,7 +321,8 @@ app/
   db/         SQLAlchemy-Modelle und Bibliotheks-Zugriffe
   ytm/        ytmusicapi-Wrapper, ID-Schema, Normalisierung, yt-dlp-Streaming
   navidrome/  Navidrome-Client, Matching, Import in die Musikbibliothek
-  mediasync/  Übergabe an MediaSync (Ziele, Download-Auftrag)
+  hub/        Shazam/CSV/YouTube-Import und iPhone-Kurzbefehl
+  mediasync/  optionale Übergabe an den alten MediaSync-Container
   services/   Katalog, Übersetzung, Statistiken, SponsorBlock/RYD
   subsonic/   Subsonic-API: Envelope, Auth, Entitäten, Medienauslieferung
   api/        JSON-API und Sitzungen für die Weboberfläche

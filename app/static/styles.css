@@ -313,7 +313,7 @@ svg { fill: currentColor; }
   #nav {
     height: var(--nav-height);
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(7, 1fr);
   }
   #nav button {
     display: flex;
@@ -1314,6 +1314,7 @@ input[type="range"]::-moz-range-thumb {
 }
 .settings-form input,
 .settings-form select,
+.settings-form textarea,
 .settings-form .select {
   width: 100%;
   padding: 12px 14px;
@@ -1334,6 +1335,7 @@ input[type="range"]::-moz-range-thumb {
   padding-right: 36px;
 }
 .settings-form .row-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.settings-form textarea { min-height: 110px; resize: vertical; line-height: 1.4; }
 .settings-form .field { margin: 0 0 8px; }
 .settings-form .field > .muted { margin: 4px 0 0; }
 .settings-form-grid {
@@ -1344,6 +1346,50 @@ input[type="range"]::-moz-range-thumb {
 .settings-form-grid .field-span { grid-column: 1 / -1; }
 @media (min-width: 720px) {
   .settings-form-grid { grid-template-columns: 1fr 1fr; }
+}
+
+.hub-page { display: flex; flex-direction: column; gap: 16px; max-width: 720px; }
+.hub-drop {
+  display: grid;
+  place-items: center;
+  min-height: 88px;
+  margin: 0 0 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, 0.18);
+  color: var(--text-dim);
+  font-size: 13px;
+  text-align: center;
+  cursor: pointer;
+}
+.hub-drop:hover, .hub-drop.is-over { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.hub-jobs { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.hub-job {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-hover);
+  font-size: 13px;
+}
+.hub-job strong { font-size: 14px; }
+.hub-job .muted { margin: 0; }
+.hub-job-ok { color: var(--accent-hover); }
+.hub-job-err { color: #ff8a8a; }
+.hub-token {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.hub-token input { flex: 1; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+.hub-steps { margin: 0; padding-left: 18px; color: var(--text-dim); font-size: 13px; line-height: 1.5; }
+.hub-steps li { margin: 0 0 6px; }
+.hub-steps code {
+  font-size: 12px;
+  background: var(--bg-hover);
+  padding: 1px 6px;
+  border-radius: 6px;
 }
 
 .more-list {

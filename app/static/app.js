@@ -440,7 +440,7 @@
     document.title = title === "Start" ? "Music Play" : `${title} · Music Play`;
   }
 
-  const NAV_ROUTES = ["home", "search", "playlists", "explore", "library", "settings", "config"];
+  const NAV_ROUTES = ["home", "search", "playlists", "explore", "library", "hub", "settings", "config"];
 
   function setActiveNav(routeName) {
     const playlistRoutes = ["playlists", "playlist", "nplaylist", "ytplaylist", "liked"];
@@ -734,6 +734,7 @@
     search: renderSearch,
     explore: renderExplore,
     library: renderLibrary,
+    hub: renderHub,
     playlists: renderPlaylistsHub,
     liked: renderLiked,
     settings: renderSettings,
@@ -2235,6 +2236,7 @@
     disc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 .001 20.001A10 10 0 0 0 12 2zm0 14.5A4.5 4.5 0 1 1 16.5 12 4.5 4.5 0 0 1 12 16.5zm0-6A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>',
     sync: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6V2L7 7l5 5V8a4 4 0 1 1-4 4H6a6 6 0 1 0 6-6z"/></svg>',
     phone: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 2H8a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm-4 19a1.2 1.2 0 1 1 0-2.4A1.2 1.2 0 0 1 12 21z"/></svg>',
+    hub: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20h14v-2H5v2zM12 2v12.2l3.8-3.8 1.4 1.4L12 18l-5.2-6.2 1.4-1.4L11 14.2V2h1z"/></svg>',
     eq: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 20h2V10H6v10zm5 0h2V4h-2v16zm5 0h2v-7h-2v7z"/></svg>',
     info: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 .001 20.001A10 10 0 0 0 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>',
     logout: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17v-3h4v-4h-4V7l-5 5 5 5zm9-14H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/></svg>',
@@ -2512,9 +2514,9 @@
       "MediaSync",
       ms.configured
         ? ms.reachable
-          ? "Beim Download wählst du eine bestehende Playlist. MediaSync sucht den Titel und legt ihn in der Bibliothek ab."
+          ? "Optional: alter MediaSync-Container. Shazam, CSV und iPhone-Kurzbefehl laufen jetzt unter Hub in dieser App."
           : "Gespeichert, aber MediaSync antwortet nicht. URL prüfen – im LAN z. B. http://192.168.0.188:PORT."
-        : "URL deiner MediaSync-App auf Unraid. Benutzer und Passwort nur, falls MediaSync Anmeldung verlangt.",
+        : "Optional. Shazam/CSV/iPhone liegen unter Hub. Hier nur noch verbinden, wenn der alte MediaSync-Container weiter genutzt wird.",
       ICONS.sync,
       [
       element("div", { class: "settings-form" }, [
@@ -2922,6 +2924,275 @@
     return "nicht erreichbar";
   }
 
+  function hubJobRow(job) {
+    const status = job.status || "";
+    const label = [job.artist, job.title].filter(Boolean).join(" – ") || job.message || "Import";
+    const stateLabel =
+      status === "done" ? "fertig" : status === "error" ? "fehler" : status === "running" ? "läuft" : "wartet";
+    return element("div", { class: "hub-job" }, [
+      element("div", {}, [
+        element("strong", { text: label }),
+        element("p", { class: "muted", text: job.message || `${job.current || 0}/${job.total || 1}` }),
+      ]),
+      element("span", { class: status === "error" ? "hub-job-err" : status === "done" ? "hub-job-ok" : "muted", text: stateLabel }),
+    ]);
+  }
+
+  async function renderHub() {
+    const gen = renderGen;
+    setTitle("Hub");
+    loading(gen);
+    const [status, hub, playlistsPayload] = await Promise.all([
+      api("/api/status"),
+      api("/api/hub"),
+      api("/api/navidrome/playlists").catch(() => ({ playlists: [] })),
+    ]);
+    if (stale(gen)) return;
+    state.status = status;
+    const nd = status.navidrome || {};
+    const playlists = playlistsPayload.playlists || [];
+    const defaultId = hub.defaultPlaylistId || "";
+    const targetChoices = [
+      { value: "library", label: "Nur Bibliothek" },
+      ...playlists.map((item) => ({
+        value: item.navidromeId || String(item.id || "").replace(/^nd:/, ""),
+        label: item.name || "Playlist",
+      })),
+    ];
+    const shortcutUrl = `${location.origin}/api/tracks`;
+
+    const refreshJobs = async () => {
+      if (stale(gen) || (state.route && state.route.name !== "hub")) return;
+      try {
+        const data = await api("/api/hub/jobs");
+        const box = $("hub-jobs");
+        if (!box) return;
+        const jobs = data.jobs || [];
+        if (!jobs.length) {
+          box.replaceChildren(element("p", { class: "muted", text: "Noch keine Importe in dieser Sitzung." }));
+        } else {
+          box.replaceChildren(...jobs.map(hubJobRow));
+        }
+        const busy = jobs.some((job) => job.status === "queued" || job.status === "running");
+        if (busy) setTimeout(refreshJobs, 2000);
+      } catch (error) {
+        /* ignore poll errors */
+      }
+    };
+
+    const submitImport = async () => {
+      const text = ($("hub-text") && $("hub-text").value) || "";
+      const targetValue = ($("hub-target") && $("hub-target").value) || "library";
+      const body = { async: true };
+      if (targetValue === "library") body.target = "library";
+      else {
+        body.target = "playlist";
+        body.playlist_id = targetValue;
+      }
+      if (!text.trim()) {
+        toast("Text, Link oder Datei angeben");
+        return;
+      }
+      body.text = text.trim();
+      try {
+        const result = await api("/api/tracks", { method: "POST", body });
+        toast(result.message || "Import gestartet");
+        $("hub-text").value = "";
+        refreshJobs();
+      } catch (error) {
+        toast(error.message);
+      }
+    };
+
+    const uploadFile = async (file) => {
+      if (!file) return;
+      const targetValue = ($("hub-target") && $("hub-target").value) || "library";
+      const data = new FormData();
+      data.append("file", file);
+      if (targetValue !== "library") data.append("playlist_id", targetValue);
+      data.append("target", targetValue === "library" ? "library" : "playlist");
+      try {
+        const token = readStoredToken();
+        const headers = {};
+        if (token) headers["X-Music-Play-Token"] = token;
+        const response = await fetch("/api/tracks/upload", { method: "POST", credentials: "include", headers, body: data });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(errorDetail(payload, "Upload fehlgeschlagen"));
+        toast(payload.message || "Import gestartet");
+        refreshJobs();
+      } catch (error) {
+        toast(error.message);
+      }
+    };
+
+    showView(
+      gen,
+      pageHead("Hub", "Shazam, CSV oder YouTube in Navidrome. Die Suche und Downloads in Music Play bleiben wie bisher."),
+      element("div", { class: "hub-page" }, [
+        nd.configured
+          ? null
+          : element("p", { class: "login-error", text: "Navidrome unter Konfig verbinden, sonst kann der Hub nichts speichern." }),
+        configCard(
+          "Import",
+          "Shazam-Text, CSV (Spotify/Apple Music/Soundiiz) oder YouTube-Link. Eine Datei geht auch.",
+          ICONS.hub,
+          [
+            element("div", { class: "settings-form" }, [
+              labeledSelect("hub-target", "Ziel", targetChoices, defaultId || "library"),
+              element("div", { class: "field field-span" }, [
+                element("label", { for: "hub-text", text: "Text oder Link" }),
+                element("textarea", {
+                  id: "hub-text",
+                  placeholder: "Midnight City von M83\noder eine YouTube-URL\noder CSV mit Artist, Title",
+                }),
+              ]),
+              element("label", {
+                class: "hub-drop",
+                id: "hub-drop",
+                html: "Datei hier ablegen oder tippen<br>.txt (Shazam) · .csv",
+              }),
+              element("input", { id: "hub-file", type: "file", accept: ".txt,.csv,text/plain,text/csv", hidden: "hidden" }),
+              element("div", { class: "row-buttons" }, [
+                element("button", { class: "chip solid", type: "button", text: "Import starten", onclick: submitImport }),
+              ]),
+            ]),
+          ]
+        ),
+        configCard("Letzte Importe", "Jobs dieser Sitzung. Nach einem Container-Neustart ist die Liste leer.", ICONS.sync, [
+          element("div", { id: "hub-jobs", class: "hub-jobs" }, [
+            ...(hub.jobs || []).length
+              ? (hub.jobs || []).map(hubJobRow)
+              : [element("p", { class: "muted", text: "Noch keine Importe in dieser Sitzung." })],
+          ]),
+        ]),
+        configCard(
+          "iPhone · Shazam",
+          "Kurzbefehl sendet den Shazam-Share-Text an Music Play. URL von MediaSync auf diese App umstellen.",
+          ICONS.phone,
+          [
+            element("div", { class: "settings-form" }, [
+              labeledSelect(
+                "hub-default-playlist",
+                "Standard-Playlist für den Kurzbefehl",
+                [{ value: "", label: "Bitte wählen" }, ...playlists.map((item) => ({
+                  value: item.navidromeId || String(item.id || "").replace(/^nd:/, ""),
+                  label: item.name || "Playlist",
+                }))],
+                defaultId
+              ),
+              element("div", { class: "field field-span" }, [
+                element("label", { text: "Kurzbefehl-URL" }),
+                element("div", { class: "hub-token" }, [
+                  element("input", { id: "hub-shortcut-url", type: "text", value: shortcutUrl, readonly: "readonly" }),
+                  element("button", {
+                    class: "chip",
+                    type: "button",
+                    text: "Kopieren",
+                    onclick: async () => {
+                      try {
+                        await navigator.clipboard.writeText(shortcutUrl);
+                        toast("URL kopiert");
+                      } catch (error) {
+                        toast(shortcutUrl);
+                      }
+                    },
+                  }),
+                ]),
+              ]),
+              element("div", { class: "field field-span" }, [
+                element("label", { text: "Token (Header X-MediaSync-Token)" }),
+                element("div", { class: "hub-token" }, [
+                  element("input", { id: "hub-token", type: "text", value: hub.shortcutToken || "", readonly: "readonly" }),
+                  element("button", {
+                    class: "chip",
+                    type: "button",
+                    text: "Kopieren",
+                    onclick: async () => {
+                      try {
+                        await navigator.clipboard.writeText($("hub-token").value);
+                        toast("Token kopiert");
+                      } catch (error) {
+                        toast("Token nicht kopierbar");
+                      }
+                    },
+                  }),
+                  element("button", {
+                    class: "chip",
+                    type: "button",
+                    text: "Neu",
+                    onclick: async () => {
+                      if (!confirm("Token erneuern? Den Kurzbefehl danach anpassen.")) return;
+                      try {
+                        const data = await api("/api/hub/token", { method: "POST" });
+                        if ($("hub-token")) $("hub-token").value = data.shortcutToken || data.token || "";
+                        toast("Neues Token");
+                      } catch (error) {
+                        toast(error.message);
+                      }
+                    },
+                  }),
+                ]),
+              ]),
+              element("ol", { class: "hub-steps" }, [
+                element("li", { html: "Kurzbefehle: <strong>Inhalte von URL abrufen</strong> → POST JSON auf die URL oben." }),
+                element("li", { html: "Header <code>X-MediaSync-Token</code> mit dem Token. Ohne Login sonst 401." }),
+                element("li", { html: "Body: <code>{\"text\": \"Titel von Interpret\", \"async\": true}</code> — Shazam-Teilen liefert genau diesen Text." }),
+                element("li", { text: "Standard-Playlist speichern, sonst lehnt der Kurzbefehl ohne playlist_id ab." }),
+              ]),
+              element("div", { class: "row-buttons" }, [
+                element("button", {
+                  class: "chip solid",
+                  type: "button",
+                  text: "Playlist speichern",
+                  onclick: async () => {
+                    try {
+                      await api("/api/hub", {
+                        method: "PUT",
+                        body: {
+                          default_playlist_id: $("hub-default-playlist").value,
+                          default_playlist_name:
+                            ($("hub-default-playlist").selectedOptions[0] &&
+                              $("hub-default-playlist").selectedOptions[0].textContent) ||
+                            "",
+                        },
+                      });
+                      toast("Standard-Playlist gespeichert");
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+              ]),
+            ]),
+          ]
+        ),
+      ])
+    );
+
+    const drop = $("hub-drop");
+    const fileInput = $("hub-file");
+    if (drop && fileInput) {
+      drop.addEventListener("click", () => fileInput.click());
+      drop.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        drop.classList.add("is-over");
+      });
+      drop.addEventListener("dragleave", () => drop.classList.remove("is-over"));
+      drop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        drop.classList.remove("is-over");
+        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+        uploadFile(file);
+      });
+      fileInput.addEventListener("change", () => {
+        uploadFile(fileInput.files && fileInput.files[0]);
+        fileInput.value = "";
+      });
+    }
+    const busy = (hub.jobs || []).some((job) => job.status === "queued" || job.status === "running");
+    if (busy) setTimeout(refreshJobs, 2000);
+  }
+
   async function renderSettings() {
     const gen = renderGen;
     setTitle("Mehr");
@@ -2936,6 +3207,12 @@
     showView(gen,
       pageHead("Mehr", "Wiedergabe, Verbindungen und Konto."),
       element("div", { class: "more-list" }, [
+        moreRow(
+          "Hub",
+          "Shazam, CSV und iPhone-Kurzbefehl nach Navidrome",
+          ICONS.hub,
+          () => navigate({ name: "hub" })
+        ),
         moreRow(
           "Konfiguration",
           [status.passwordRequired ? "Zugang aktiv" : "Zugang einrichten", linkStatus(nd), linkStatus(ms)].join(" · "),

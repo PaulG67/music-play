@@ -8,6 +8,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.api import session as web_session
+from app.api.hub import alias_router as hub_alias_router
+from app.api.hub import router as hub_router
 from app.api.web import alias_router, router as web_router
 from app.core import auth_store
 from app.core.icons import ensure_icons
@@ -85,7 +87,9 @@ async def attach_session(request: Request, call_next):
 
 app.include_router(subsonic_router)
 app.include_router(alias_router)
+app.include_router(hub_alias_router)
 app.include_router(web_router)
+app.include_router(hub_router)
 
 
 def _render_app(request: Request):

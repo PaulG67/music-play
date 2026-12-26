@@ -26,6 +26,7 @@ from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
 from app.navidrome import ids as nd_ids
 from app.navidrome.client import NavidromeError
+from app.hub import config as hub_config
 from app.oidc import config as oidc_config
 from app.oidc import flow as oidc_flow
 from app.subsonic import media
@@ -1008,6 +1009,11 @@ async def status(request: Request):
             }
         ),
         "authMethods": oidc_flow.login_methods(request),
+        "hub": {
+            "defaultPlaylistId": hub_config.load().get("default_playlist_id") or "",
+            "defaultPlaylistName": hub_config.load().get("default_playlist_name") or "",
+            "tokenSet": bool(hub_config.load().get("shortcut_token")),
+        },
     }
 
 
