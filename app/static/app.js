@@ -2733,38 +2733,87 @@
   }
 
   const SHAZAM_SHORTCUT_NAME = "Add 2 MusikPlay";
-
-  function isIosDevice() {
-    const ua = navigator.userAgent || "";
-    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  }
-
-  function shazamShortcutFileUrl(token) {
-    const params = new URLSearchParams();
-    if (token) params.set("hub_token", token);
-    return `${location.origin}/api/hub/shortcut/${encodeURIComponent(SHAZAM_SHORTCUT_NAME)}.shortcut?${params}`;
-  }
+  const SHAZAM_SHORTCUT_FILE = "Add 2 MusikPlay.shortcut";
 
   async function saveShazamHubSettings() {
     const name = ($("hub-playlist") && $("hub-playlist").value.trim()) || "";
     await api("/api/hub", { method: "PUT", body: { default_playlist_name: name || "Shazam" } });
   }
 
-  async function installShazamShortcut(token) {
+  async function fetchShortcutFile() {
+    const headers = {};
+    const sessionToken = readStoredToken();
+    const request = (extra) =>
+      fetch("/api/hub/shortcut", {
+        credentials: "include",
+        headers: extra,
+      });
+    let response = await request(headers);
+    if (response.status === 401 && sessionToken) {
+      response = await request({ "X-Music-Play-Token": sessionToken });
+    }
+    if (!response.ok) throw new Error("Kurzbefehl konnte nicht erzeugt werden.");
+    const buffer = await response.arrayBuffer();
+    if (!buffer || !buffer.byteLength) throw new Error("Kurzbefehl-Datei ist leer.");
+    return new File([buffer], SHAZAM_SHORTCUT_FILE, { type: "application/x-shortcut" });
+  }
+
+  function openShortcutSavedSheet() {
+    openSheet("Add 2 MusikPlay", [
+      element("p", {
+        class: "muted",
+        text: "Die Datei liegt auf dem iPhone. Mit „In Kurzbefehle öffnen“ speichern — nicht über eine Kurzbefehl-URL.",
+      }),
+      element("ol", { class: "hub-steps" }, [
+        element("li", { text: "Wenn iOS fragt: In Kurzbefehle öffnen und hinzufügen." }),
+        element("li", {
+          text: "Falls blockiert: Einstellungen → Kurzbefehle → Erweitert → Unbekannte Kurzbefehle erlauben.",
+        }),
+        element("li", { text: "Danach in Shazam: Senden an → Add 2 MusikPlay." }),
+      ]),
+      element("button", {
+        class: "chip solid",
+        type: "button",
+        text: "Fertig",
+        onclick: closeSheet,
+      }),
+    ]);
+  }
+
+  async function installShazamShortcut() {
+    const ios =
+      /iPad|iPhone|iPod/.test(navigator.userAgent || "") ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     try {
       await saveShazamHubSettings();
+      const file = await fetchShortcutFile();
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: SHAZAM_SHORTCUT_NAME });
+          openShortcutSavedSheet();
+          return;
+        } catch (error) {
+          if (error && error.name === "AbortError") return;
+        }
+      }
+      if (ios) {
+        window.location.assign("/api/hub/shortcut");
+        openShortcutSavedSheet();
+        return;
+      }
+      const objectUrl = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = SHAZAM_SHORTCUT_FILE;
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 8000);
+      openShortcutSavedSheet();
     } catch (error) {
-      toast(error.message);
-      return;
+      toast(error.message || "Kurzbefehl konnte nicht gespeichert werden.");
     }
-    const fileUrl = shazamShortcutFileUrl(token);
-    if (isIosDevice()) {
-      location.href = `shortcuts://import-shortcut?url=${encodeURIComponent(fileUrl)}&name=${encodeURIComponent(SHAZAM_SHORTCUT_NAME)}`;
-      toast("Kurzbefehl in „Kurzbefehle“ öffnen und hinzufügen.");
-      return;
-    }
-    toast("Bitte auf dem iPhone in Safari oder Music Play tippen.");
-    window.location.assign(fileUrl);
   }
 
   function shazamSettings(hub) {
@@ -2772,7 +2821,7 @@
     const shortcutUrl = hub.tracksUrl || `${location.origin}/api/tracks`;
     return configCard(
       "iPhone · Shazam",
-      "Auf dem iPhone speichert der Button den Kurzbefehl „Add 2 MusikPlay“. Danach erscheint er in Shazam unter Senden an.",
+      "Auf dem iPhone speichert der Button die Datei „Add 2 MusikPlay“. In Kurzbefehle öffnen — danach erscheint er in Shazam unter Senden an.",
       ICONS.phone,
       [
         element("div", { class: "settings-form" }, [
@@ -2787,7 +2836,7 @@
               class: "chip solid",
               type: "button",
               text: "Kurzbefehl auf iPhone speichern",
-              onclick: () => installShazamShortcut(token),
+              onclick: () => installShazamShortcut(),
             }),
             element("button", {
               class: "chip",
@@ -2804,7 +2853,7 @@
             }),
           ]),
           element("ol", { class: "hub-steps" }, [
-            element("li", { text: "Button auf dem iPhone tippen und „Add 2 MusikPlay“ hinzufügen." }),
+            element("li", { text: "Button auf dem iPhone tippen und die Datei in Kurzbefehle öffnen." }),
             element("li", { text: "In Shazam einen Titel erkennen, dann Senden an → Add 2 MusikPlay." }),
             element("li", {
               text: "Falls iOS den Import blockiert: Einstellungen → Kurzbefehle → Erweitert → Unbekannte Kurzbefehle erlauben.",

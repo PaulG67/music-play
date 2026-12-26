@@ -224,11 +224,12 @@ async def download_shortcut(request: Request, filename: str | None = None):
         playlist_name=str(settings.get("default_playlist_name") or "Shazam"),
     )
     name = hub_shortcut.SHORTCUT_FILENAME
+    encoded = "Add%202%20MusikPlay.shortcut"
     return Response(
         content=payload,
-        media_type="application/octet-stream",
+        media_type="application/x-shortcut",
         headers={
-            "Content-Disposition": f'attachment; filename="{name}"',
+            "Content-Disposition": f'attachment; filename="{name}"; filename*=UTF-8\'\'{encoded}',
             "Cache-Control": "no-store",
         },
     )
