@@ -8,7 +8,7 @@ alwaysApply: true
 Für dieses Repo gilt (überschreibt die allgemeine Zurückhaltung bei Commit/Push):
 
 - **Zuerst syncen:** `git fetch origin main` und `git pull origin main` (bzw. Rebase auf aktuellen `main`), bevor neue Arbeit beginnt oder gemerged wird.
-- Nach abgeschlossener, sinnvoller Änderung: committen und **sofort pushen**. Nicht nachfragen.
+- Nach abgeschlossener, sinnvoller Änderung: committen und **sofort pushen**. Nicht nachfragen. Der User will das explizit: immer direkt auf `origin` bringen, nie auf Erlaubnis warten.
 - Fertige Arbeit **direkt auf `main` bringen** (Feature-Branch pushen → auf `main` mergen → `main` pushen), damit der GHCR-Workflow läuft und Unraid „Force update“ ein neues Image sieht.
 - Nicht auf dem Feature-Branch stehen lassen und den User zum Mergen/Pushen auffordern.
 - PR anlegen ist optional; Merge/`main`-Push nicht vom User abhängig machen, wenn die Arbeit fertig und getestet ist.
