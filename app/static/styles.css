@@ -1549,6 +1549,36 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid var(--hairline);
 }
 .sync-visibility .row-buttons { margin-top: 4px; }
+.sync-backends {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.sync-backend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #141414;
+  border: 1px solid var(--hairline);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sync-backend.is-off { opacity: 0.45; cursor: not-allowed; }
+.sync-backend input { width: auto; margin: 0; accent-color: var(--accent); }
+.sync-flag {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 1.35;
+  text-align: left;
+}
+.sync-flag input { width: auto; margin: 3px 0 0; flex: 0 0 auto; accent-color: var(--accent); }
 
 .more-list {
   display: flex;

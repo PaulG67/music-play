@@ -3052,6 +3052,43 @@
     return [...box.querySelectorAll(`.${idPrefix}-item`)].filter((input) => input.checked).map((input) => input.value);
   }
 
+  function lastMirrorLabel(ts) {
+    const value = Number(ts) || 0;
+    if (!value) return "Noch kein automatischer Abgleich.";
+    return `Zuletzt abgeglichen: ${new Date(value * 1000).toLocaleString("de-CH")}`;
+  }
+
+  function unionPlaylistNames(catalog) {
+    const map = new Map();
+    for (const key of ["musicplay", "navidrome", "jellyfin"]) {
+      for (const item of catalog[key] || []) {
+        const name = item.name || "";
+        if (!name) continue;
+        const slug = name.trim().toLowerCase();
+        const prev = map.get(slug);
+        if (!prev) map.set(slug, { id: name, name, song_count: item.song_count || 0 });
+        else prev.song_count = Math.max(prev.song_count || 0, item.song_count || 0);
+      }
+    }
+    return [...map.values()].sort((left, right) => left.name.localeCompare(right.name, "de"));
+  }
+
+  function selectedMirrorBackends() {
+    return [...document.querySelectorAll("#sync-backends input:checked")].map((node) => node.value);
+  }
+
+  async function saveMirrorSettings() {
+    await api("/api/sync/mirror", {
+      method: "PUT",
+      body: {
+        backends: selectedMirrorBackends(),
+        playlists: syncSelectedIds("sync-names"),
+        interval_minutes: Number($("sync-interval")?.value || 0),
+        propagate_removals: $("sync-removals")?.checked !== false,
+      },
+    });
+  }
+
   function syncVisibilityGroup(id, title, icon, items, selected, shown) {
     const group = element("section", { class: shown ? "sync-group" : "sync-group is-off" }, [
       element("div", { class: "sync-group-head" }, [
@@ -3091,6 +3128,7 @@
     const jf = data.jellyfin || {};
     const show = vis.show || {};
     const selected = vis.playlists || {};
+    data.mirror = data.mirror || vis.mirror || {};
     const shortcutUrl = `${location.origin}/api/tracks`;
 
     const refreshJobs = async () => {
@@ -3206,46 +3244,65 @@
           ]
         ),
         configCard(
-          "Playlists synchronisieren",
-          "Kopiert die Titel, die in beiden Bibliotheken schon liegen (Artist + Title). Es wird nichts neu heruntergeladen.",
+          "Überall aktuell halten",
+          "Änderungen an einer Stelle — dazu oder weg — werden auf Music Play, Navidrome und Jellyfin nachgezogen. Es wird nichts neu heruntergeladen, nur Titel die schon in der jeweiligen Bibliothek liegen.",
           ICONS.sync,
           [
             element("div", { class: "settings-form" }, [
-              labeledSelect("sync-from", "Von", [
-                { value: "musicplay", label: "Music Play" },
-                { value: "navidrome", label: "Navidrome" },
-                { value: "jellyfin", label: "Jellyfin" },
-              ], "navidrome"),
-              labeledSelect("sync-to", "Nach", [
-                { value: "musicplay", label: "Music Play" },
-                { value: "navidrome", label: "Navidrome" },
-                { value: "jellyfin", label: "Jellyfin" },
-              ], "musicplay"),
-              element("p", { class: "muted", text: "Quell-Playlists:" }),
+              element("div", { class: "sync-backends", id: "sync-backends" }),
+              element("label", { class: "sync-flag" }, [
+                element("input", {
+                  type: "checkbox",
+                  id: "sync-removals",
+                  checked: (data.mirror || {}).propagateRemovals !== false ? "checked" : null,
+                }),
+                element("span", { text: "Entfernte Titel auch auf den anderen Servern löschen" }),
+              ]),
+              labeledSelect(
+                "sync-interval",
+                "Automatisch",
+                [
+                  { value: "0", label: "Nur manuell" },
+                  { value: "15", label: "Alle 15 Minuten" },
+                  { value: "60", label: "Jede Stunde" },
+                  { value: "360", label: "Alle 6 Stunden" },
+                ],
+                String((data.mirror || {}).intervalMinutes || 0),
+                { hint: lastMirrorLabel((data.mirror || {}).lastRun) }
+              ),
+              element("p", { class: "muted", text: "Playlists:" }),
               element("div", { id: "sync-source-picks" }),
               element("div", { class: "row-buttons" }, [
                 element("button", {
+                  class: "chip",
+                  type: "button",
+                  text: "Einstellungen speichern",
+                  onclick: async () => {
+                    try {
+                      await saveMirrorSettings();
+                      toast("Abgleich gespeichert");
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+                element("button", {
                   class: "chip solid",
                   type: "button",
-                  text: "Synchronisieren",
+                  text: "Jetzt abgleichen",
                   onclick: async () => {
-                    const source = $("sync-from").value;
-                    const target = $("sync-to").value;
-                    if (source === target) {
-                      toast("Quelle und Ziel müssen verschieden sein");
-                      return;
-                    }
-                    const ids = syncSelectedIds("sync-src");
-                    const sourceIds = ids.includes("all")
-                      ? backendItems(source).map((item) => String(item.id))
-                      : ids;
-                    if (!sourceIds.length) {
-                      toast("Mindestens eine Playlist wählen");
-                      return;
-                    }
                     try {
-                      const result = await api("/api/sync/run", { method: "POST", body: { source, target, source_ids: sourceIds } });
-                      toast(result.message || "Sync gestartet");
+                      await saveMirrorSettings();
+                      const result = await api("/api/sync/run", {
+                        method: "POST",
+                        body: {
+                          mode: "mirror",
+                          backends: selectedMirrorBackends(),
+                          names: syncSelectedIds("sync-names"),
+                          propagate_removals: $("sync-removals")?.checked !== false,
+                        },
+                      });
+                      toast(result.message || "Abgleich gestartet");
                       refreshJobs();
                     } catch (error) {
                       toast(error.message);
@@ -3316,10 +3373,31 @@
     const paintSourcePicks = () => {
       const holder = $("sync-source-picks");
       if (!holder) return;
-      const source = ($("sync-from") && $("sync-from").value) || "navidrome";
-      holder.replaceChildren(syncPickList("sync-src", backendItems(source), ["all"]));
+      holder.replaceChildren(syncPickList("sync-names", unionPlaylistNames(catalog), (data.mirror || {}).playlists || ["all"]));
     };
-    $("sync-from")?.addEventListener("change", paintSourcePicks);
+    const holder = $("sync-backends");
+    if (holder) {
+      const chosen = new Set((data.mirror || {}).backends || ["musicplay", "navidrome", "jellyfin"]);
+      const ndOn = Boolean((status.navidrome || {}).configured);
+      const jfOn = Boolean(jf.configured);
+      holder.replaceChildren(
+        ...[
+          { value: "musicplay", label: "Music Play", ready: true },
+          { value: "navidrome", label: "Navidrome", ready: ndOn },
+          { value: "jellyfin", label: "Jellyfin", ready: jfOn },
+        ].map((row) =>
+          element("label", { class: row.ready ? "sync-backend" : "sync-backend is-off" }, [
+            element("input", {
+              type: "checkbox",
+              value: row.value,
+              checked: chosen.has(row.value) && row.ready ? "checked" : null,
+              disabled: row.ready ? null : "disabled",
+            }),
+            element("span", { text: row.ready ? row.label : `${row.label} (nicht verbunden)` }),
+          ])
+        )
+      );
+    }
     paintSourcePicks();
     if ((data.jobs || []).some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
   }

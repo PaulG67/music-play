@@ -452,7 +452,6 @@ class NavidromeClient:
                 tid = str(track.get("id") or "").removeprefix("nd:")
                 if nid in wanted or tid in wanted:
                     remove_indexes.append(position)
-                    break
         if not remove_indexes:
             raise NavidromeError("Titel nicht in der Playlist", 404)
         self._rest("updatePlaylist", {"playlistId": raw_id, "songIndexToRemove": remove_indexes})

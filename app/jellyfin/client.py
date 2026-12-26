@@ -29,6 +29,7 @@ def _map_audio(raw: dict) -> dict:
         "duration": int(raw.get("RunTimeTicks") or 0) // 10_000_000 if raw.get("RunTimeTicks") else 0,
         "source": "jellyfin",
         "kind": "song",
+        "playlistItemId": str(raw.get("PlaylistItemId") or ""),
     }
 
 
@@ -105,6 +106,16 @@ class JellyfinClient:
             return response.json()
         except ValueError:
             return None
+
+    def _delete(self, path: str, *, params: dict | None = None) -> None:
+        if not self.ready:
+            raise JellyfinError("Jellyfin ist nicht konfiguriert", 400)
+        try:
+            response = self._http.delete(self._url(path), params=params or {})
+        except httpx.HTTPError as exc:
+            raise JellyfinError(f"Jellyfin nicht erreichbar: {exc}") from exc
+        if response.status_code >= 400:
+            raise JellyfinError(f"Jellyfin HTTP {response.status_code}", response.status_code)
 
     def ping(self) -> dict:
         payload = self._get("/System/Info/Public")
@@ -197,6 +208,12 @@ class JellyfinClient:
             return
         user_id = self.resolve_user_id()
         self._post(f"/Playlists/{playlist_id}/Items", params={"Ids": ",".join(ids), "UserId": user_id})
+
+    def remove_items(self, playlist_id: str, entry_ids: list[str]) -> None:
+        ids = [item for item in entry_ids if item]
+        if not ids:
+            return
+        self._delete(f"/Playlists/{playlist_id}/Items", params={"EntryIds": ",".join(ids)})
 
     def find_playlist_by_name(self, name: str) -> dict | None:
         needle = (name or "").strip().casefold()

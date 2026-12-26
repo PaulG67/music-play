@@ -33,6 +33,7 @@ from app.db.database import init_db
 from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
 from app.navidrome import context as nd_context
+from app.sync import service as sync_service
 from app.subsonic import media
 from app.subsonic.router import router as subsonic_router
 
@@ -58,6 +59,7 @@ async def lifespan(_: FastAPI):
         navidrome.warm_index()
     finally:
         nd_context.reset(token)
+    sync_service.start_background()
     yield
     await media.aclose()
 

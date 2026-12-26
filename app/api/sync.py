@@ -32,8 +32,10 @@ async def sync_status(request: Request):
         except Exception as exc:
             error = str(exc)
     catalog = await run_in_threadpool(sync_service.catalog)
+    view_sync = sync_config.public_view()
     return {
-        "visibility": sync_config.public_view(),
+        "visibility": view_sync,
+        "mirror": view_sync.get("mirror") or sync_config.public_mirror(),
         "jellyfin": {**view, "reachable": reachable, "version": version, "error": error},
         "catalog": catalog,
         "jobs": [hub_jobs.snapshot(item) for item in hub_jobs.list_jobs() if (item.get("type") == "playlist_sync")],
@@ -116,16 +118,38 @@ async def jellyfin_playlist(request: Request, playlist_id: str):
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@router.put("/sync/mirror")
+async def save_mirror(request: Request, payload: dict = Body(...)):
+    _require_session(request)
+    saved = sync_config.save_mirror(payload or {})
+    return {"ok": True, "mirror": sync_config.public_mirror(), "saved": saved}
+
+
 @router.post("/sync/run")
 async def run_sync(request: Request, payload: dict = Body(...)):
     _require_session(request)
-    source = str(payload.get("source") or "").strip()
-    target = str(payload.get("target") or "").strip()
-    source_ids = payload.get("source_ids") or payload.get("sourceIds") or []
-    if payload.get("source_id"):
-        source_ids = [payload.get("source_id"), *source_ids]
+    payload = payload or {}
+    mode = str(payload.get("mode") or "").strip().casefold()
+    one_way = mode == "copy" or (mode != "mirror" and payload.get("source") and payload.get("target"))
     try:
-        result = sync_service.start_sync(source=source, source_ids=[str(item) for item in source_ids], target=target)
+        if one_way:
+            source = str(payload.get("source") or "").strip()
+            target = str(payload.get("target") or "").strip()
+            source_ids = payload.get("source_ids") or payload.get("sourceIds") or []
+            if payload.get("source_id"):
+                source_ids = [payload.get("source_id"), *source_ids]
+            result = sync_service.start_sync(source=source, source_ids=[str(item) for item in source_ids], target=target)
+        else:
+            backends = payload.get("backends")
+            names = payload.get("names") or payload.get("playlists")
+            removals = payload.get("propagate_removals")
+            if removals is None:
+                removals = payload.get("propagateRemovals")
+            result = sync_service.start_mirror(
+                backends=list(backends) if isinstance(backends, list) else None,
+                names=list(names) if isinstance(names, list) else None,
+                propagate_removals=None if removals is None else bool(removals),
+            )
     except sync_service.SyncError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(status_code=202, content=result)

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import threading
+import time
 
+from app.core import auth_store
 from app.core.logging import logger
 from app.db import repo
 from app.db.database import session_scope
@@ -12,11 +14,17 @@ from app.jellyfin import config as jellyfin_config
 from app.jellyfin.client import JellyfinClient, JellyfinError
 from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
+from app.navidrome import context as nd_context
 from app.navidrome import ids as nd_ids
 from app.navidrome import match as nd_match
 from app.navidrome.client import NavidromeClient
+from app.sync import config as sync_config
+from app.sync.merge import merge_membership, playlist_slug, track_key
 
 BACKENDS = ("musicplay", "navidrome", "jellyfin")
+_mirror_lock = threading.Lock()
+_mirror_active = False
+_started_at = time.time()
 
 
 class SyncError(RuntimeError):
@@ -310,3 +318,448 @@ def start_sync(*, source: str, source_ids: list[str], target: str) -> dict:
 
     threading.Thread(target=worker, daemon=True, name=f"playlist-sync-{job_id}").start()
     return {"success": True, "status": "accepted", "job_id": job_id, "total": len(ids), "message": f"Sync gestartet: {len(ids)} Playlists."}
+
+
+def available_backends(selected: list[str] | None = None) -> list[str]:
+    wanted = [item.strip().casefold() for item in (selected or BACKENDS) if item]
+    out = []
+    for backend in BACKENDS:
+        if backend not in wanted:
+            continue
+        if backend == "musicplay":
+            out.append(backend)
+        elif backend == "navidrome" and navidrome_config.configured():
+            out.append(backend)
+        elif backend == "jellyfin" and jellyfin_config.configured():
+            out.append(backend)
+    return out
+
+
+class _Matchers:
+    def __init__(self) -> None:
+        self._library: list[dict] | None = None
+        self._nd_ready = False
+        self._jf: JellyfinClient | None = None
+        self._mp_cache: dict[str, str] = {}
+        self._nd_cache: dict[str, str] = {}
+        self._jf_cache: dict[str, str] = {}
+
+    def close(self) -> None:
+        if self._jf is not None:
+            self._jf.close()
+            self._jf = None
+
+    def library(self) -> list[dict]:
+        if self._library is None:
+            with session_scope() as session:
+                by_id = {item["id"]: item for item in repo.library_tracks(session)}
+                for playlist in repo.list_playlists(session):
+                    for track in repo.playlist_tracks(session, playlist.id):
+                        by_id.setdefault(track["id"], track)
+                self._library = list(by_id.values())
+        return self._library
+
+    def musicplay(self, track: dict) -> str:
+        key = track_key(track)
+        if not key:
+            return ""
+        if key in self._mp_cache:
+            return self._mp_cache[key]
+        found = nd_match.pick(track, self.library())
+        if found and found.get("id"):
+            self._mp_cache[key] = str(found["id"])
+            return self._mp_cache[key]
+        video_id = str(track.get("id") or "")
+        if video_id.startswith("nd:"):
+            self._mp_cache[key] = video_id
+            return video_id
+        navidrome_id = str(track.get("navidromeId") or "") or self.navidrome(track)
+        if navidrome_id:
+            wrapped = nd_ids.wrap(navidrome_id)
+            self._mp_cache[key] = wrapped
+            return wrapped
+        self._mp_cache[key] = ""
+        return ""
+
+    def navidrome(self, track: dict) -> str:
+        key = track_key(track)
+        if not key:
+            return ""
+        if key in self._nd_cache:
+            return self._nd_cache[key]
+        if not navidrome_config.configured():
+            self._nd_cache[key] = ""
+            return ""
+        nid = str(track.get("navidromeId") or "").replace("nd:", "")
+        tid = str(track.get("id") or "")
+        if nid:
+            self._nd_cache[key] = nid
+            return nid
+        if tid.startswith("nd:"):
+            value = nd_ids.unwrap(tid) or tid[3:]
+            self._nd_cache[key] = value
+            return value
+        if not self._nd_ready:
+            nd_match.refresh_index()
+            self._nd_ready = True
+        found = nd_match.find_in_index(track) or nd_match.find_live(track)
+        value = ""
+        if found and found.get("id"):
+            value = str(nd_ids.unwrap(str(found["id"])) or found["id"]).replace("nd:", "")
+        self._nd_cache[key] = value
+        return value
+
+    def jellyfin(self, track: dict) -> str:
+        key = track_key(track)
+        if not key:
+            return ""
+        if key in self._jf_cache:
+            return self._jf_cache[key]
+        if not jellyfin_config.configured():
+            self._jf_cache[key] = ""
+            return ""
+        if str(track.get("source") or "") == "jellyfin" and track.get("id"):
+            self._jf_cache[key] = str(track["id"])
+            return self._jf_cache[key]
+        if self._jf is None:
+            self._jf = JellyfinClient()
+        found = self._jf.find_track(track)
+        self._jf_cache[key] = str(found.get("id") or "") if found else ""
+        return self._jf_cache[key]
+
+    def match(self, backend: str, track: dict) -> str:
+        if backend == "musicplay":
+            return self.musicplay(track)
+        if backend == "navidrome":
+            return self.navidrome(track)
+        if backend == "jellyfin":
+            return self.jellyfin(track)
+        return ""
+
+
+def _remember_musicplay_track(track_id: str, sample: dict) -> None:
+    with session_scope() as session:
+        if repo.get_track(session, track_id):
+            return
+        repo.upsert_track(
+            session,
+            {
+                "id": track_id,
+                "title": sample.get("title") or "",
+                "artist": sample.get("artist") or "",
+                "album": sample.get("album") or "",
+                "duration": sample.get("duration") or 0,
+                "thumbnail": sample.get("thumbnail") or None,
+            },
+        )
+
+
+def _safe_tracks(backend: str, playlist_id: str) -> tuple[str, list[dict]]:
+    try:
+        return load_tracks(backend, playlist_id)
+    except Exception as exc:
+        logger.warning("Playlist {}/{} nicht lesbar: {}", backend, playlist_id, exc)
+        return "", []
+
+
+def _group_catalog(data: dict, backends: list[str]) -> dict[str, dict[str, dict]]:
+    groups: dict[str, dict[str, dict]] = {}
+    for backend in backends:
+        for item in data.get(backend) or []:
+            slug = playlist_slug(item.get("name"))
+            if not slug:
+                continue
+            groups.setdefault(slug, {})[backend] = item
+    return groups
+
+
+def _display_name(group: dict[str, dict], slug: str) -> str:
+    for backend in BACKENDS:
+        item = group.get(backend)
+        if item and item.get("name"):
+            return str(item["name"])
+    return slug
+
+
+def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+    dest = _ensure_musicplay_playlist(name, playlist_id)
+    with session_scope() as session:
+        current_ids = repo.playlist_track_ids(session, dest)
+        current_tracks = repo.playlist_tracks(session, dest)
+    key_by_id = {track["id"]: track_key(track) for track in current_tracks}
+    unknown = [track_id for track_id in current_ids if not key_by_id.get(track_id)]
+    have: dict[str, str] = {}
+    for track in current_tracks:
+        key = track_key(track)
+        if key:
+            have.setdefault(key, track["id"])
+    ordered = list(unknown)
+    seen = set(unknown)
+    added = missing = 0
+    for key in desired:
+        existing = have.get(key)
+        if existing:
+            if existing not in seen:
+                ordered.append(existing)
+                seen.add(existing)
+            continue
+        sample = samples.get(key) or {}
+        found = matchers.musicplay(sample)
+        if not found or found in seen:
+            if not found:
+                missing += 1
+            continue
+        _remember_musicplay_track(found, sample)
+        ordered.append(found)
+        seen.add(found)
+        added += 1
+    removed = len([track_id for track_id in current_ids if track_id not in seen])
+    with session_scope() as session:
+        repo.replace_playlist_tracks(session, dest, ordered)
+    return {"added": added, "removed": removed, "missing": missing, "playlistId": str(dest)}
+
+
+def _apply_navidrome(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+    dest = _ensure_navidrome_playlist(name, playlist_id)
+    _, tracks = _safe_tracks("navidrome", dest)
+    desired_set = set(desired)
+    indexes: list[int] = []
+    present: set[str] = set()
+    for index, track in enumerate(tracks):
+        key = track_key(track)
+        if not key:
+            continue
+        present.add(key)
+        if key not in desired_set:
+            indexes.append(index)
+    if indexes:
+        navidrome.remove_songs_from_playlist(dest, indexes=sorted(set(indexes), reverse=True))
+        present -= {track_key(tracks[index]) for index in indexes}
+    new_ids: list[str] = []
+    missing = 0
+    for key in desired:
+        if key in present:
+            continue
+        found = matchers.navidrome(samples.get(key) or {})
+        if found:
+            new_ids.append(found)
+            present.add(key)
+        else:
+            missing += 1
+    if new_ids:
+        navidrome.add_songs_to_playlist(dest, new_ids)
+    return {"added": len(new_ids), "removed": len(indexes), "missing": missing, "playlistId": dest}
+
+
+def _apply_jellyfin(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+    dest = _ensure_jellyfin_playlist(name, playlist_id)
+    _, tracks = _safe_tracks("jellyfin", dest)
+    desired_set = set(desired)
+    drop: list[str] = []
+    present: set[str] = set()
+    for track in tracks:
+        key = track_key(track)
+        if not key:
+            continue
+        present.add(key)
+        entry = str(track.get("playlistItemId") or "")
+        if key not in desired_set and entry:
+            drop.append(entry)
+    if drop:
+        with JellyfinClient() as client:
+            client.remove_items(dest, drop)
+        present -= {track_key(track) for track in tracks if str(track.get("playlistItemId") or "") in set(drop)}
+    new_ids: list[str] = []
+    missing = 0
+    for key in desired:
+        if key in present:
+            continue
+        found = matchers.jellyfin(samples.get(key) or {})
+        if found:
+            new_ids.append(found)
+            present.add(key)
+        else:
+            missing += 1
+    if new_ids:
+        with JellyfinClient() as client:
+            client.add_items(dest, new_ids)
+    return {"added": len(new_ids), "removed": len(drop), "missing": missing, "playlistId": dest}
+
+
+def _apply_backend(backend: str, name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+    if backend == "musicplay":
+        return _apply_musicplay(name, playlist_id, desired, samples, matchers)
+    if backend == "navidrome":
+        return _apply_navidrome(name, playlist_id, desired, samples, matchers)
+    if backend == "jellyfin":
+        return _apply_jellyfin(name, playlist_id, desired, samples, matchers)
+    raise SyncError("Unbekanntes Ziel")
+
+
+def mirror_one(*, name: str, group: dict[str, dict], backends: list[str], matchers: _Matchers, removals: bool) -> dict:
+    samples: dict[str, dict] = {}
+    currents: list[list[str]] = []
+    loaded: dict[str, list[dict]] = {}
+    for backend in backends:
+        item = group.get(backend)
+        if not item:
+            continue
+        _title, tracks = _safe_tracks(backend, str(item.get("id") or ""))
+        loaded[backend] = tracks
+        keys = []
+        for track in tracks:
+            key = track_key(track)
+            if not key:
+                continue
+            keys.append(key)
+            samples.setdefault(key, track)
+        currents.append(keys)
+    snapshot = sync_config.snapshot_for(name)
+    desired = merge_membership(snapshot, currents, removals=removals)
+    results = []
+    added = removed = missing = 0
+    for backend in backends:
+        item = group.get(backend)
+        target_id = str(item.get("id") or "") if item else None
+        try:
+            result = _apply_backend(backend, name, target_id, desired, samples, matchers)
+            results.append({"backend": backend, **result})
+            added += int(result.get("added") or 0)
+            removed += int(result.get("removed") or 0)
+            missing += int(result.get("missing") or 0)
+        except Exception as exc:
+            logger.warning("Playlist-Abgleich {} auf {} fehlgeschlagen: {}", name, backend, exc)
+            results.append({"backend": backend, "success": False, "error": str(exc)})
+    sync_config.save_snapshot(name, desired)
+    return {
+        "success": True,
+        "name": name,
+        "added": added,
+        "removed": removed,
+        "missing": missing,
+        "count": len(desired),
+        "results": results,
+    }
+
+
+def start_mirror(
+    *,
+    backends: list[str] | None = None,
+    names: list[str] | None = None,
+    propagate_removals: bool | None = None,
+) -> dict:
+    global _mirror_active
+    cfg = sync_config.load().get("mirror") or {}
+    selected = available_backends(backends if backends is not None else cfg.get("backends"))
+    if len(selected) < 2:
+        raise SyncError("Mindestens zwei Server brauchen eine Verbindung (Music Play plus Navidrome oder Jellyfin).")
+    removals = cfg.get("propagate_removals", True) if propagate_removals is None else bool(propagate_removals)
+    wanted_names = [str(item) for item in (names if names is not None else cfg.get("playlists") or ["all"]) if str(item).strip()]
+    with _mirror_lock:
+        if _mirror_active:
+            raise SyncError("Ein Abgleich läuft bereits.")
+        _mirror_active = True
+    try:
+        job_id = hub_jobs.create(
+            {
+                "type": "playlist_sync",
+                "artist": "",
+                "title": "Überall abgleichen",
+                "total": 1,
+                "source": "+".join(selected),
+                "target": "all",
+            }
+        )
+    except Exception:
+        with _mirror_lock:
+            _mirror_active = False
+        raise
+
+    def worker() -> None:
+        global _mirror_active
+        token = nd_context.bind(auth_store.navidrome_credentials(auth_store.username()))
+        matchers = _Matchers()
+        results = []
+        hub_jobs.update(job_id, status="running", message="Playlists werden abgeglichen")
+        try:
+            data = catalog()
+            groups = _group_catalog(data, selected)
+            if not wanted_names or "all" in {item.strip().casefold() for item in wanted_names}:
+                slugs = list(groups)
+            else:
+                wanted = {playlist_slug(item) for item in wanted_names}
+                slugs = [slug for slug in groups if slug in wanted]
+            slugs.sort()
+            hub_jobs.update(job_id, total=max(len(slugs), 1))
+            if not slugs:
+                raise SyncError("Keine Playlists zum Abgleichen.")
+            for index, slug in enumerate(slugs, start=1):
+                display = _display_name(groups[slug], slug)
+                hub_jobs.update(job_id, current=index, message=f"{index}/{len(slugs)} · {display}")
+                try:
+                    results.append(
+                        mirror_one(
+                            name=display,
+                            group=groups[slug],
+                            backends=selected,
+                            matchers=matchers,
+                            removals=removals,
+                        )
+                    )
+                except Exception as exc:
+                    logger.warning("Playlist-Abgleich '{}' fehlgeschlagen: {}", display, exc)
+                    results.append({"success": False, "name": display, "error": str(exc)})
+            failed = sum(1 for item in results if not item.get("success"))
+            added = sum(int(item.get("added") or 0) for item in results)
+            removed = sum(int(item.get("removed") or 0) for item in results)
+            status = "error" if failed == len(results) else "done"
+            message = f"{len(results) - failed} Playlists, {added} ergänzt, {removed} entfernt"
+            if failed:
+                message += f", {failed} fehlgeschlagen"
+            hub_jobs.update(job_id, status=status, results=results, message=message, error=None if status == "done" else message)
+            sync_config.mark_mirror_run()
+        except Exception as exc:
+            hub_jobs.update(job_id, status="error", error=str(exc), message=str(exc), results=results)
+        finally:
+            matchers.close()
+            nd_context.reset(token)
+            with _mirror_lock:
+                _mirror_active = False
+
+    threading.Thread(target=worker, daemon=True, name=f"playlist-mirror-{job_id}").start()
+    return {
+        "success": True,
+        "status": "accepted",
+        "job_id": job_id,
+        "mode": "mirror",
+        "message": "Abgleich gestartet. Änderungen an einer Stelle landen auf allen verbundenen Servern.",
+    }
+
+
+def _tick_mirror() -> None:
+    cfg = sync_config.load().get("mirror") or {}
+    minutes = int(cfg.get("interval_minutes") or 0)
+    if minutes <= 0:
+        return
+    last = float(cfg.get("last_run") or 0)
+    origin = last or _started_at
+    if time.time() - origin < minutes * 60:
+        return
+    if _mirror_active:
+        return
+    start_mirror()
+
+
+def _mirror_loop() -> None:
+    while True:
+        time.sleep(45)
+        try:
+            _tick_mirror()
+        except SyncError:
+            pass
+        except Exception as exc:
+            logger.warning("Playlist-Abgleich im Hintergrund: {}", exc)
+
+
+def start_background() -> None:
+    threading.Thread(target=_mirror_loop, daemon=True, name="playlist-mirror").start()
