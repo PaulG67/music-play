@@ -62,10 +62,15 @@ def duration_close(left: int | None, right: int | None) -> bool:
     return abs(int(left) - int(right)) <= 12
 
 
-def score(track: dict, candidate: dict) -> int:
+def score(track: dict, candidate: dict, *, artist_required: bool = True) -> int:
     if not titles_match(track.get("title") or "", candidate.get("title") or ""):
         return 0
-    if not artists_match(track.get("artist") or "", candidate.get("artist") or ""):
+    left = track.get("artist") or ""
+    right = candidate.get("artist") or ""
+    if artist_tokens(left) and artist_tokens(right):
+        if not artists_match(left, right):
+            return 0
+    elif artist_required and not artists_match(left, right):
         return 0
     if not duration_close(track.get("duration"), candidate.get("duration")):
         return 0
@@ -158,10 +163,10 @@ def _candidates_from_index(track: dict) -> list[dict]:
     return matches
 
 
-def pick(track: dict, candidates: list[dict]) -> dict | None:
+def pick(track: dict, candidates: list[dict], *, artist_required: bool = True) -> dict | None:
     ranked = []
     for candidate in candidates:
-        points = score(track, candidate)
+        points = score(track, candidate, artist_required=artist_required)
         if points:
             ranked.append((points, candidate))
     if not ranked:

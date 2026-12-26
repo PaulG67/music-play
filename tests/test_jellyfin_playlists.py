@@ -93,6 +93,32 @@ class JellyfinPlaylistListTests(unittest.TestCase):
             with self.assertRaises(JellyfinError):
                 self.client().playlists()
 
+    def test_counts_items_when_childcount_is_zero(self) -> None:
+        def fake_get(path, params=None):
+            params = params or {}
+            if path == "/Users/user-1/Items" and params.get("IncludeItemTypes") == "Playlist" and not params.get("ParentId"):
+                return {"Items": [{"Id": "pl-gothic", "Name": "Epic Dark Gothic", "Type": "Playlist", "ChildCount": 0}]}
+            if path == "/Playlists/pl-gothic/Items":
+                return {"Items": [{"Id": "t1", "Name": "Track"}], "TotalRecordCount": 12}
+            return {"Items": []}
+
+        with patch.object(JellyfinClient, "_get", side_effect=fake_get):
+            rows = self.client().playlists()
+        self.assertEqual(rows[0]["name"], "Epic Dark Gothic")
+        self.assertEqual(rows[0]["song_count"], 12)
+
+    def test_find_track_accepts_jellyfin_hit_without_artist(self) -> None:
+        def fake_get(path, params=None):
+            params = params or {}
+            if path == "/Users/user-1/Items" and params.get("SearchTerm"):
+                return {"Items": [{"Id": "jf-1", "Name": "Darkest Hour", "Type": "Audio"}]}
+            return {"Items": []}
+
+        with patch.object(JellyfinClient, "_get", side_effect=fake_get):
+            found = self.client().find_track({"title": "Darkest Hour", "artist": "Some Band"})
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], "jf-1")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,26 @@ def _is_playlist_item(raw: dict) -> bool:
     return not item_type or item_type in {"playlist", "playlists"}
 
 
+def _playlist_song_count(raw: dict) -> int:
+    for key in ("ChildCount", "RecursiveItemCount", "CumulativeChildCount", "song_count"):
+        try:
+            value = int(raw.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    counts = raw.get("ItemCounts")
+    if isinstance(counts, dict):
+        for key in ("SongCount", "TrackCount", "TotalItemCount"):
+            try:
+                value = int(counts.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+            if value > 0:
+                return value
+    return 0
+
+
 def _map_playlist(raw: dict) -> dict | None:
     if not isinstance(raw, dict) or not _is_playlist_item(raw):
         return None
@@ -58,7 +78,7 @@ def _map_playlist(raw: dict) -> dict | None:
     return {
         "id": playlist_id,
         "name": str(raw.get("Name") or ""),
-        "song_count": int(raw.get("ChildCount") or raw.get("song_count") or 0),
+        "song_count": _playlist_song_count(raw),
         "source": "jellyfin",
         "kind": "playlist",
         "jellyfinId": playlist_id,
@@ -241,7 +261,11 @@ class JellyfinClient:
         errors: list[str] = []
         success = False
         user_ids = self._candidate_user_ids()
-        playlist_query = {"IncludeItemTypes": "Playlist", "Recursive": "true", "Fields": "ChildCount"}
+        playlist_query = {
+            "IncludeItemTypes": "Playlist",
+            "Recursive": "true",
+            "Fields": "ChildCount,RecursiveItemCount,CumulativeChildCount",
+        }
 
         for user_id in user_ids:
             try_query(f"/Users/{user_id}/Items", playlist_query)
@@ -274,7 +298,11 @@ class JellyfinClient:
                     continue
                 try_query(
                     f"/Users/{user_id}/Items",
-                    {"ParentId": view_id, "IncludeItemTypes": "Playlist", "Fields": "ChildCount"},
+                    {
+                        "ParentId": view_id,
+                        "IncludeItemTypes": "Playlist",
+                        "Fields": "ChildCount,RecursiveItemCount,CumulativeChildCount",
+                    },
                 )
             if found:
                 break
@@ -286,8 +314,40 @@ class JellyfinClient:
         if not found:
             logger.warning("Jellyfin lieferte keine Playlists (User {})", ",".join(user_ids) or "unbekannt")
         mapped = list(found.values())
+        for item in mapped:
+            if int(item.get("song_count") or 0) > 0:
+                continue
+            counted = self._playlist_item_count(item["id"])
+            if counted:
+                item["song_count"] = counted
         mapped.sort(key=lambda item: (item.get("name") or "").casefold())
         return mapped
+
+    def _playlist_item_count(self, playlist_id: str) -> int:
+        user_id = self.resolve_user_id()
+        queries: list[tuple[str, dict]] = []
+        base = {"Limit": "1"}
+        if user_id:
+            queries.append((f"/Playlists/{playlist_id}/Items", {**base, "UserId": user_id}))
+            queries.append((f"/Users/{user_id}/Items", {"ParentId": playlist_id, "Limit": "1"}))
+        queries.append((f"/Playlists/{playlist_id}/Items", dict(base)))
+        for path, params in queries:
+            try:
+                payload = self._get(path, params)
+            except JellyfinError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            try:
+                total = int(payload.get("TotalRecordCount") or 0)
+            except (TypeError, ValueError):
+                total = 0
+            if total > 0:
+                return total
+            items = payload.get("Items") or []
+            if items:
+                return len(items)
+        return 0
 
     def playlist(self, playlist_id: str) -> dict:
         user_id = self.resolve_user_id()
@@ -350,19 +410,44 @@ class JellyfinClient:
         return []
 
     def find_track(self, track: dict) -> dict | None:
-        query = " ".join(part for part in (track.get("artist"), track.get("title")) if part).strip()
-        candidates = self.search_audio(query, limit=12)
-        return nd_match.pick(track, candidates)
+        title = str(track.get("title") or "").strip()
+        artist = str(track.get("artist") or "").strip()
+        queries: list[str] = []
+        combo = " ".join(part for part in (artist, title) if part).strip()
+        if combo:
+            queries.append(combo)
+        if title and title.casefold() not in {item.casefold() for item in queries}:
+            queries.append(title)
+        seen: set[str] = set()
+        candidates: list[dict] = []
+        for query in queries:
+            for item in self.search_audio(query, limit=12):
+                item_id = str(item.get("id") or "")
+                if not item_id or item_id in seen:
+                    continue
+                seen.add(item_id)
+                candidates.append(item)
+            found = nd_match.pick(track, candidates)
+            if found:
+                return found
+        return nd_match.pick(track, candidates, artist_required=False)
 
-    def create_playlist(self, name: str) -> str:
+    def create_playlist(self, name: str, item_ids: list[str] | None = None) -> str:
         user_id = self.resolve_user_id()
         if not user_id:
             raise JellyfinError("Jellyfin-Benutzer-ID fehlt", 400)
+        ids = [item for item in (item_ids or []) if item]
+        body: dict = {"Name": name, "UserId": user_id, "MediaType": "Audio"}
+        if ids:
+            body["Ids"] = ids
         payload = None
         try:
-            payload = self._post("/Playlists", json={"Name": name, "UserId": user_id, "MediaType": "Audio"})
+            payload = self._post("/Playlists", json=body)
         except JellyfinError:
-            payload = self._post("/Playlists", params={"Name": name, "UserId": user_id, "MediaType": "Audio"})
+            params = {"Name": name, "UserId": user_id, "MediaType": "Audio"}
+            if ids:
+                params["Ids"] = ",".join(ids)
+            payload = self._post("/Playlists", params=params)
         if isinstance(payload, dict):
             playlist_id = str(payload.get("Id") or payload.get("id") or "")
             if playlist_id:
@@ -378,20 +463,29 @@ class JellyfinClient:
             return
         user_id = self.resolve_user_id()
         joined = ",".join(ids)
-        attempts: list[dict] = []
+        param_attempts: list[dict] = []
         if user_id:
-            attempts.extend(
+            param_attempts.extend(
                 [
                     {"ids": joined, "userId": user_id},
                     {"ids": joined, "UserId": user_id},
                     {"Ids": joined, "userId": user_id},
                 ]
             )
-        attempts.append({"ids": joined})
+        param_attempts.append({"ids": joined})
         last_error: JellyfinError | None = None
-        for params in attempts:
+        for params in param_attempts:
             try:
                 self._post(f"/Playlists/{playlist_id}/Items", params=params)
+                return
+            except JellyfinError as exc:
+                last_error = exc
+        json_attempts: list[dict] = [{"Ids": ids}]
+        if user_id:
+            json_attempts.insert(0, {"Ids": ids, "UserId": user_id})
+        for body in json_attempts:
+            try:
+                self._post(f"/Playlists/{playlist_id}/Items", json=body)
                 return
             except JellyfinError as exc:
                 last_error = exc

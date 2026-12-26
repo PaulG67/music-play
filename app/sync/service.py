@@ -634,7 +634,10 @@ def _apply_jellyfin(name: str, playlist_id: str | None, desired: list[str], samp
     if not dest:
         if not new_ids:
             return {"added": 0, "removed": 0, "missing": missing, "playlistId": ""}
-        dest = _ensure_jellyfin_playlist(name, None)
+        with JellyfinClient() as client:
+            dest = client.create_playlist(name, new_ids)
+            if client._playlist_item_count(dest) > 0:
+                return {"added": len(new_ids), "removed": 0, "missing": missing, "playlistId": dest}
     drop = [entry_by_key[key] for key in to_drop if entry_by_key.get(key)]
     if drop:
         with JellyfinClient() as client:
