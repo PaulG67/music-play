@@ -1391,6 +1391,35 @@ input[type="range"]::-moz-range-thumb {
   padding: 1px 6px;
   border-radius: 6px;
 }
+.sync-pick {
+  max-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 10px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #2a2a2a;
+}
+.sync-pick label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 8px 8px;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.sync-pick label:hover { background: var(--bg-hover); }
+.sync-pick .sync-count { margin-left: auto; color: var(--text-dim); font-size: 12px; }
+.sync-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+}
 
 .more-list {
   display: flex;

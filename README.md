@@ -28,7 +28,7 @@ markierst, taucht in Amperfy auf und umgekehrt.
  Amperfy ────────►  /rest ┘     │      yt-dlp   ──► YouTube (nur wenn der Titel nicht in Navidrome liegt)
    (Subsonic)                     │              ├─ SQLite (Favoriten, Verlauf, Zuordnung)
                  │              ├─ Navidrome (Bibliothek, Playlists, Download, Wiedergabe)
-                 │              └─ Hub (Shazam/CSV/YouTube → Navidrome; iPhone-Kurzbefehl)
+                 │              └─ Sync (Playlists: Music Play ↔ Navidrome ↔ Jellyfin)
                  └──────────────────────────────────────────┘
 ```
 
@@ -235,17 +235,14 @@ Alle Werte als Umgebungsvariablen, siehe `.env.example`:
 Ohne beschreibbaren Musikordner geht Wiedergabe aus Navidrome trotzdem – nur der Import
 nicht.
 
-### Hub (Shazam, CSV, iPhone)
+### Sync (Playlists)
 
-Unter **Hub** importierst du Titel nach Navidrome, ohne YouTube Music durchsuchen zu müssen:
+Unter **Sync** wählst du, welche Playlists von Music Play, Navidrome und Jellyfin unter
+*Playlists* erscheinen, und kannst Listen zwischen den drei Servern synchronisieren
+(nur Titel, die in beiden Bibliotheken schon liegen). Downloads bleiben wie bisher
+im Player (**Nach Navidrome**).
 
-1. Shazam-Text (`Titel von Interpret`), CSV oder YouTube-Link einfügen — oder Datei ablegen.
-2. Ziel: Navidrome-Playlist oder nur Bibliothek.
-3. iPhone: Kurzbefehl `POST /api/tracks` mit Header `X-MediaSync-Token` und Body
-   `{"text": "Titel von Interpret", "async": true}`. Token und Standard-Playlist stehen
-   auf der Hub-Seite.
-
-Suche, Player und **Nach Navidrome** in Music Play bleiben unverändert.
+iPhone-Kurzbefehl unverändert: `POST /api/tracks` mit Header `X-MediaSync-Token`.
 
 ### MediaSync (optional, alter Container)
 
@@ -321,7 +318,9 @@ app/
   db/         SQLAlchemy-Modelle und Bibliotheks-Zugriffe
   ytm/        ytmusicapi-Wrapper, ID-Schema, Normalisierung, yt-dlp-Streaming
   navidrome/  Navidrome-Client, Matching, Import in die Musikbibliothek
-  hub/        Shazam/CSV/YouTube-Import und iPhone-Kurzbefehl
+  hub/        iPhone-Kurzbefehl (Shazam → Navidrome)
+  sync/       Playlist-Anzeige und Sync Music Play ↔ Navidrome ↔ Jellyfin
+  jellyfin/   Jellyfin-Client für Playlist-Sync
   mediasync/  optionale Übergabe an den alten MediaSync-Container
   services/   Katalog, Übersetzung, Statistiken, SponsorBlock/RYD
   subsonic/   Subsonic-API: Envelope, Auth, Entitäten, Medienauslieferung

@@ -440,11 +440,12 @@
     document.title = title === "Start" ? "Music Play" : `${title} · Music Play`;
   }
 
-  const NAV_ROUTES = ["home", "search", "playlists", "explore", "library", "hub", "settings", "config"];
+  const NAV_ROUTES = ["home", "search", "playlists", "explore", "library", "sync", "hub", "settings", "config"];
 
   function setActiveNav(routeName) {
     const playlistRoutes = ["playlists", "playlist", "nplaylist", "ytplaylist", "liked"];
     let mapped = playlistRoutes.includes(routeName) ? "playlists" : routeName;
+    if (mapped === "hub") mapped = "sync";
     if (mapped === "config" && window.matchMedia("(max-width: 899px)").matches) mapped = "settings";
     const top = NAV_ROUTES.includes(mapped)
       ? mapped
@@ -734,7 +735,8 @@
     search: renderSearch,
     explore: renderExplore,
     library: renderLibrary,
-    hub: renderHub,
+    sync: renderSync,
+    hub: renderSync,
     playlists: renderPlaylistsHub,
     liked: renderLiked,
     settings: renderSettings,
@@ -743,6 +745,7 @@
     artist: (route) => renderArtist(route.id),
     playlist: (route) => renderPlaylist(route.id),
     nplaylist: (route) => renderNavidromePlaylist(route.id),
+    jplaylist: (route) => renderJellyfinPlaylist(route.id),
     ytplaylist: (route) => renderYtPlaylist(route.id, route.title),
     mood: (route) => renderMood(route.params, route.title),
     podcast: (route) => renderPodcast(route.id),
@@ -1578,6 +1581,30 @@
     );
   }
 
+  async function renderJellyfinPlaylist(playlistId) {
+    const gen = renderGen;
+    loading(gen);
+    const playlist = await api(`/api/jellyfin/playlist/${encodeURIComponent(playlistId)}`);
+    if (stale(gen)) return;
+    setTitle(playlist.name || "Jellyfin");
+    const tracks = playlist.tracks || [];
+    showView(
+      gen,
+      playAllHeader(
+        playlist.name || "Jellyfin",
+        `${tracks.length} Titel · Jellyfin`,
+        playlist.thumbnail,
+        tracks,
+        [],
+        "Playlist",
+        { source: "jellyfin", id: playlistId, name: playlist.name }
+      ),
+      tracks.length
+        ? trackList(tracks, { playlist: { source: "jellyfin", id: playlistId, name: playlist.name } })
+        : element("div", { class: "empty", text: "Playlist ist leer." })
+    );
+  }
+
   async function renderYtPlaylist(playlistId, title) {
     const gen = renderGen;
     loading(gen);
@@ -1693,6 +1720,27 @@
     };
   }
 
+  function jellyfinPlaylistEntry(playlist) {
+    const id = playlist.jellyfinId || playlist.id;
+    return {
+      id,
+      name: playlist.name,
+      thumbnail: playlist.thumbnail,
+      song_count: playlist.song_count || 0,
+      source: "jellyfin",
+      sourceLabel: "Jellyfin",
+      route: { name: "jplaylist", id },
+    };
+  }
+
+  function playlistVisible(visibility, source, playlistId) {
+    const show = (visibility && visibility.show) || {};
+    if (show[source] === false) return false;
+    const selected = ((visibility && visibility.playlists) || {})[source] || ["all"];
+    if (!selected.length || selected.includes("all")) return true;
+    return selected.map(String).includes(String(playlistId));
+  }
+
   async function playPlaylistEntry(entry) {
     try {
       let tracks = entry.tracks;
@@ -1703,6 +1751,8 @@
           tracks = (await api(`/api/navidrome/playlist/${encodeURIComponent(entry.route.id)}`)).tracks;
         } else if (entry.route.name === "ytplaylist") {
           tracks = (await api(`/api/ytplaylist/${encodeURIComponent(entry.route.id)}`)).tracks;
+        } else if (entry.route.name === "jplaylist") {
+          tracks = (await api(`/api/jellyfin/playlist/${encodeURIComponent(entry.route.id)}`)).tracks;
         } else if (entry.route.name === "liked") {
           tracks = (await api("/api/favorites")).songs;
         }
@@ -1806,27 +1856,32 @@
     setTitle("Playlists");
     loading(gen);
 
-    const [favorites, playlists, navidromeLibrary] = await Promise.all([
+    const [favorites, playlists, navidromeLists, jellyfinLists, syncState] = await Promise.all([
       api("/api/favorites").catch(() => ({ songs: [] })),
       api("/api/playlists").catch(() => ({ playlists: [], account: [] })),
-      api("/api/navidrome/library").catch(async () => {
+      api("/api/navidrome/playlists").catch(async () => {
         const status = await api("/api/navidrome").catch(() => state.navidrome || {});
-        return {
-          configured: Boolean(status && status.configured),
-          playlists: [],
-          error: "Navidrome-Bibliothek nicht ladbar",
-        };
+        return { configured: Boolean(status && status.configured), playlists: [], error: "Navidrome-Playlists nicht ladbar" };
       }),
+      api("/api/jellyfin/playlists").catch(() => ({ configured: false, playlists: [] })),
+      api("/api/sync").catch(() => ({ visibility: { show: {}, playlists: {} } })),
     ]);
     if (stale(gen)) return;
 
-    const own = (playlists.playlists || []).map(localPlaylistEntry);
-    const youtube = (playlists.account || []).map(youtubePlaylistEntry);
-    const ndConfigured = Boolean(navidromeLibrary.configured || navidromeReady());
-    const navidrome = (navidromeLibrary.playlists || []).map(navidromePlaylistEntry);
+    const visibility = (syncState && syncState.visibility) || { show: {}, playlists: {} };
+    const ownAll = (playlists.playlists || []).map(localPlaylistEntry);
+    const youtubeAll = (playlists.account || []).map(youtubePlaylistEntry);
+    const ndConfigured = Boolean(navidromeLists.configured || navidromeReady() || (navidromeLists.playlists || []).length);
+    const jfConfigured = Boolean(jellyfinLists.configured || (jellyfinLists.playlists || []).length);
+    const navidromeAll = (navidromeLists.playlists || []).map(navidromePlaylistEntry);
+    const jellyfinAll = (jellyfinLists.playlists || []).map(jellyfinPlaylistEntry);
+    const own = ownAll.filter((item) => playlistVisible(visibility, "local", item.id));
+    const youtube = youtubeAll.filter((item) => playlistVisible(visibility, "youtube", item.id));
+    const navidrome = navidromeAll.filter((item) => playlistVisible(visibility, "navidrome", item.id));
+    const jellyfin = jellyfinAll.filter((item) => playlistVisible(visibility, "jellyfin", item.id));
     if (ndConfigured) state.navidrome = { ...(state.navidrome || {}), configured: true };
     state.playlists = playlists.playlists || [];
-    fillSidebarPlaylists([...own, ...navidrome, ...youtube]);
+    fillSidebarPlaylists([...own, ...navidrome, ...jellyfin, ...youtube]);
 
     const liked = {
       name: "Lieblingstitel",
@@ -1854,7 +1909,7 @@
       },
     };
 
-    const catalog = { all: [...own, ...navidrome, ...youtube], local: own, navidrome, youtube };
+    const catalog = { all: [...own, ...navidrome, ...jellyfin, ...youtube], local: own, navidrome, jellyfin, youtube };
     renderPlaylistsHub.filter = renderPlaylistsHub.filter || "all";
     renderPlaylistsHub.query = renderPlaylistsHub.query || "";
 
@@ -1876,8 +1931,8 @@
           element("div", {
             class: "empty",
             text:
-              navidromeLibrary.error ||
-              "In Navidrome sind keine Playlists sichtbar. Unter Konfig die Verbindung testen.",
+              navidromeLists.error ||
+              "In Navidrome sind keine Playlists sichtbar. Unter Sync wählen, welche Listen hier erscheinen.",
           })
         );
         return;
@@ -1908,6 +1963,7 @@
       ["all", "Alle"],
       ["local", "Deine"],
       ndConfigured ? ["navidrome", navidrome.length ? `Navidrome · ${navidrome.length}` : "Navidrome"] : null,
+      jfConfigured || jellyfin.length ? ["jellyfin", jellyfin.length ? `Jellyfin · ${jellyfin.length}` : "Jellyfin"] : null,
       youtube.length ? ["youtube", "YouTube Music"] : null,
     ].filter(Boolean);
 
@@ -1916,13 +1972,13 @@
       pageHead(
         "Playlists",
         ndConfigured
-          ? `${catalog.all.length} Listen · ${navidrome.length} von Navidrome`
+          ? `${catalog.all.length} Listen · ${navidrome.length} Navidrome${jellyfin.length ? ` · ${jellyfin.length} Jellyfin` : ""}`
           : `${catalog.all.length} Listen · Favoriten und eigene Playlists`
       ),
-      navidromeLibrary.error
+      navidromeLists.error
         ? element("div", { class: "connection-status bad" }, [
             element("strong", { text: "Navidrome-Playlists nicht geladen" }),
-            element("span", { text: navidromeLibrary.error }),
+            element("span", { text: navidromeLists.error }),
           ])
         : null,
       element("div", { class: "playlist-toolbar" }, [
@@ -1972,7 +2028,7 @@
               persistHome();
               event.currentTarget.parentElement.querySelectorAll(".chip").forEach((chip) => chip.classList.remove("active"));
               event.currentTarget.classList.add("active");
-              fillSidebarPlaylists([...own, ...navidrome, ...youtube]);
+              fillSidebarPlaylists([...own, ...navidrome, ...jellyfin, ...youtube]);
               paint();
             },
           })
@@ -2938,152 +2994,271 @@
     ]);
   }
 
-  async function renderHub() {
+  function syncPickList(idPrefix, items, selected) {
+    const chosen = new Set((selected || ["all"]).map(String));
+    const allOn = !selected || !selected.length || chosen.has("all");
+    const rows = [
+      element("label", {}, [
+        element("input", { type: "checkbox", class: `${idPrefix}-all`, checked: allOn ? "checked" : null }),
+        element("span", { text: "Alle anzeigen" }),
+      ]),
+      ...(items || []).map((item) =>
+        element("label", {}, [
+          element("input", {
+            type: "checkbox",
+            class: `${idPrefix}-item`,
+            value: String(item.id),
+            checked: allOn || chosen.has(String(item.id)) ? "checked" : null,
+          }),
+          element("span", { text: item.name || "Playlist" }),
+          element("span", { class: "sync-count", text: item.song_count != null ? String(item.song_count) : "" }),
+        ])
+      ),
+    ];
+    const box = element("div", { class: "sync-pick", id: `${idPrefix}-box` }, rows);
+    const allBox = box.querySelector(`.${idPrefix}-all`);
+    const itemBoxes = () => [...box.querySelectorAll(`.${idPrefix}-item`)];
+    allBox?.addEventListener("change", () => {
+      itemBoxes().forEach((input) => {
+        input.checked = allBox.checked;
+      });
+    });
+    itemBoxes().forEach((input) => {
+      input.addEventListener("change", () => {
+        if (!input.checked && allBox) allBox.checked = false;
+        if (itemBoxes().every((node) => node.checked) && allBox) allBox.checked = true;
+      });
+    });
+    return box;
+  }
+
+  function syncSelectedIds(idPrefix) {
+    const box = $(`${idPrefix}-box`);
+    if (!box) return ["all"];
+    const allBox = box.querySelector(`.${idPrefix}-all`);
+    if (allBox && allBox.checked) return ["all"];
+    return [...box.querySelectorAll(`.${idPrefix}-item`)].filter((input) => input.checked).map((input) => input.value);
+  }
+
+  async function renderSync() {
     const gen = renderGen;
-    setTitle("Hub");
+    setTitle("Sync");
     loading(gen);
-    const [status, hub, playlistsPayload] = await Promise.all([
+    const [status, data, hub] = await Promise.all([
       api("/api/status"),
-      api("/api/hub"),
-      api("/api/navidrome/playlists").catch(() => ({ playlists: [] })),
+      api("/api/sync"),
+      api("/api/hub").catch(() => ({})),
     ]);
     if (stale(gen)) return;
     state.status = status;
-    const nd = status.navidrome || {};
-    const playlists = playlistsPayload.playlists || [];
-    const defaultId = hub.defaultPlaylistId || "";
-    const targetChoices = [
-      { value: "library", label: "Nur Bibliothek" },
-      ...playlists.map((item) => ({
-        value: item.navidromeId || String(item.id || "").replace(/^nd:/, ""),
-        label: item.name || "Playlist",
-      })),
-    ];
+    const vis = data.visibility || { show: {}, playlists: {} };
+    const catalog = data.catalog || { musicplay: [], navidrome: [], jellyfin: [] };
+    const jf = data.jellyfin || {};
+    const show = vis.show || {};
+    const selected = vis.playlists || {};
     const shortcutUrl = `${location.origin}/api/tracks`;
 
     const refreshJobs = async () => {
-      if (stale(gen) || (state.route && state.route.name !== "hub")) return;
+      if (stale(gen) || (state.route && state.route.name !== "sync" && state.route.name !== "hub")) return;
       try {
-        const data = await api("/api/hub/jobs");
+        const latest = await api("/api/sync");
         const box = $("hub-jobs");
         if (!box) return;
-        const jobs = data.jobs || [];
-        if (!jobs.length) {
-          box.replaceChildren(element("p", { class: "muted", text: "Noch keine Importe in dieser Sitzung." }));
-        } else {
-          box.replaceChildren(...jobs.map(hubJobRow));
-        }
-        const busy = jobs.some((job) => job.status === "queued" || job.status === "running");
-        if (busy) setTimeout(refreshJobs, 2000);
+        const jobs = latest.jobs || [];
+        if (!jobs.length) box.replaceChildren(element("p", { class: "muted", text: "Noch kein Sync in dieser Sitzung." }));
+        else box.replaceChildren(...jobs.map(hubJobRow));
+        if (jobs.some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
       } catch (error) {
-        /* ignore poll errors */
+        /* ignore */
       }
     };
 
-    const submitImport = async () => {
-      const text = ($("hub-text") && $("hub-text").value) || "";
-      const targetValue = ($("hub-target") && $("hub-target").value) || "library";
-      const body = { async: true };
-      if (targetValue === "library") body.target = "library";
-      else {
-        body.target = "playlist";
-        body.playlist_id = targetValue;
-      }
-      if (!text.trim()) {
-        toast("Text, Link oder Datei angeben");
-        return;
-      }
-      body.text = text.trim();
-      try {
-        const result = await api("/api/tracks", { method: "POST", body });
-        toast(result.message || "Import gestartet");
-        $("hub-text").value = "";
-        refreshJobs();
-      } catch (error) {
-        toast(error.message);
-      }
-    };
-
-    const uploadFile = async (file) => {
-      if (!file) return;
-      const targetValue = ($("hub-target") && $("hub-target").value) || "library";
-      const data = new FormData();
-      data.append("file", file);
-      if (targetValue !== "library") data.append("playlist_id", targetValue);
-      data.append("target", targetValue === "library" ? "library" : "playlist");
-      try {
-        const token = readStoredToken();
-        const headers = {};
-        if (token) headers["X-Music-Play-Token"] = token;
-        const response = await fetch("/api/tracks/upload", { method: "POST", credentials: "include", headers, body: data });
-        const payload = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(errorDetail(payload, "Upload fehlgeschlagen"));
-        toast(payload.message || "Import gestartet");
-        refreshJobs();
-      } catch (error) {
-        toast(error.message);
-      }
-    };
+    const backendItems = (key) => catalog[key] || [];
 
     showView(
       gen,
-      pageHead("Hub", "Shazam, CSV oder YouTube in Navidrome. Die Suche und Downloads in Music Play bleiben wie bisher."),
+      pageHead("Sync", "Playlists zwischen Music Play, Navidrome und Jellyfin. Downloads bleiben wie bisher im Player."),
       element("div", { class: "hub-page" }, [
-        nd.configured
-          ? null
-          : element("p", { class: "login-error", text: "Navidrome unter Konfig verbinden, sonst kann der Hub nichts speichern." }),
         configCard(
-          "Import",
-          "Shazam-Text, CSV (Spotify/Apple Music/Soundiiz) oder YouTube-Link. Eine Datei geht auch.",
-          ICONS.hub,
+          "Jellyfin",
+          jf.configured
+            ? jf.reachable
+              ? "Verbunden. Playlists können hier angezeigt und synchronisiert werden."
+              : "Gespeichert, aber Jellyfin antwortet nicht."
+            : "URL und API-Key der Jellyfin-WebUI. Navidrome verbindest du weiter unter Konfig.",
+          ICONS.disc,
           [
             element("div", { class: "settings-form" }, [
-              labeledSelect("hub-target", "Ziel", targetChoices, defaultId || "library"),
-              element("div", { class: "field field-span" }, [
-                element("label", { for: "hub-text", text: "Text oder Link" }),
-                element("textarea", {
-                  id: "hub-text",
-                  placeholder: "Midnight City von M83\noder eine YouTube-URL\noder CSV mit Artist, Title",
-                }),
-              ]),
-              element("label", {
-                class: "hub-drop",
-                id: "hub-drop",
-                html: "Datei hier ablegen oder tippen<br>.txt (Shazam) · .csv",
-              }),
-              element("input", { id: "hub-file", type: "file", accept: ".txt,.csv,text/plain,text/csv", hidden: "hidden" }),
+              labeledInput("jf-url", "Server-URL", { type: "url", value: jf.url || "", placeholder: "http://192.168.0.188:8096" }),
+              labeledInput("jf-key", "API-Key", { type: "password", placeholder: jf.apiKeySet ? "Unverändert lassen" : "API-Key", autocomplete: "off" }),
               element("div", { class: "row-buttons" }, [
-                element("button", { class: "chip solid", type: "button", text: "Import starten", onclick: submitImport }),
+                element("button", {
+                  class: "chip solid",
+                  type: "button",
+                  text: "Speichern",
+                  onclick: async () => {
+                    try {
+                      const body = { url: $("jf-url").value.trim() };
+                      if ($("jf-key").value) body.api_key = $("jf-key").value;
+                      const result = await api("/api/jellyfin", { method: "PUT", body });
+                      toast(result.reachable ? "Jellyfin verbunden" : result.error || "Gespeichert");
+                      render(state.route, true);
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+                element("button", {
+                  class: "chip",
+                  type: "button",
+                  text: "Testen",
+                  onclick: async () => {
+                    try {
+                      const body = { url: $("jf-url").value.trim() };
+                      if ($("jf-key").value) body.api_key = $("jf-key").value;
+                      const result = await api("/api/jellyfin/test", { method: "POST", body });
+                      toast(result.ok ? `Erreichbar · ${result.playlistCount || 0} Playlists` : "Keine Verbindung");
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
               ]),
             ]),
           ]
         ),
-        configCard("Letzte Importe", "Jobs dieser Sitzung. Nach einem Container-Neustart ist die Liste leer.", ICONS.sync, [
+        configCard(
+          "Anzeigen in Music Play",
+          "Welche Playlists unter Playlists erscheinen. Downloads und die Mediathek ändern sich dadurch nicht.",
+          ICONS.hub,
+          [
+            element("div", { class: "settings-form" }, [
+              element("div", { class: "sync-source-row" }, [
+                element("strong", { text: "Music Play" }),
+                element("label", { class: "switch" }, [
+                  element("input", { type: "checkbox", id: "vis-local", checked: show.local !== false ? "checked" : null }),
+                  element("span", { text: "anzeigen" }),
+                ]),
+              ]),
+              syncPickList("vis-local", backendItems("musicplay"), selected.local),
+              element("div", { class: "sync-source-row" }, [
+                element("strong", { text: "Navidrome" }),
+                element("label", { class: "switch" }, [
+                  element("input", { type: "checkbox", id: "vis-navidrome", checked: show.navidrome !== false ? "checked" : null }),
+                  element("span", { text: "anzeigen" }),
+                ]),
+              ]),
+              syncPickList("vis-navidrome", backendItems("navidrome"), selected.navidrome),
+              element("div", { class: "sync-source-row" }, [
+                element("strong", { text: "Jellyfin" }),
+                element("label", { class: "switch" }, [
+                  element("input", { type: "checkbox", id: "vis-jellyfin", checked: show.jellyfin !== false ? "checked" : null }),
+                  element("span", { text: "anzeigen" }),
+                ]),
+              ]),
+              syncPickList("vis-jellyfin", backendItems("jellyfin"), selected.jellyfin),
+              element("div", { class: "row-buttons" }, [
+                element("button", {
+                  class: "chip solid",
+                  type: "button",
+                  text: "Auswahl speichern",
+                  onclick: async () => {
+                    try {
+                      await api("/api/sync/visibility", {
+                        method: "PUT",
+                        body: {
+                          show: {
+                            local: $("vis-local").checked,
+                            navidrome: $("vis-navidrome").checked,
+                            jellyfin: $("vis-jellyfin").checked,
+                            youtube: true,
+                          },
+                          playlists: {
+                            local: syncSelectedIds("vis-local"),
+                            navidrome: syncSelectedIds("vis-navidrome"),
+                            jellyfin: syncSelectedIds("vis-jellyfin"),
+                            youtube: ["all"],
+                          },
+                        },
+                      });
+                      toast("Anzeige gespeichert");
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+              ]),
+            ]),
+          ]
+        ),
+        configCard(
+          "Playlists synchronisieren",
+          "Kopiert die Titel, die in beiden Bibliotheken schon liegen (Artist + Title). Es wird nichts neu heruntergeladen.",
+          ICONS.sync,
+          [
+            element("div", { class: "settings-form" }, [
+              labeledSelect("sync-from", "Von", [
+                { value: "musicplay", label: "Music Play" },
+                { value: "navidrome", label: "Navidrome" },
+                { value: "jellyfin", label: "Jellyfin" },
+              ], "navidrome"),
+              labeledSelect("sync-to", "Nach", [
+                { value: "musicplay", label: "Music Play" },
+                { value: "navidrome", label: "Navidrome" },
+                { value: "jellyfin", label: "Jellyfin" },
+              ], "musicplay"),
+              element("p", { class: "muted", text: "Quell-Playlists:" }),
+              element("div", { id: "sync-source-picks" }),
+              element("div", { class: "row-buttons" }, [
+                element("button", {
+                  class: "chip solid",
+                  type: "button",
+                  text: "Synchronisieren",
+                  onclick: async () => {
+                    const source = $("sync-from").value;
+                    const target = $("sync-to").value;
+                    if (source === target) {
+                      toast("Quelle und Ziel müssen verschieden sein");
+                      return;
+                    }
+                    const ids = syncSelectedIds("sync-src");
+                    const sourceIds = ids.includes("all")
+                      ? backendItems(source).map((item) => String(item.id))
+                      : ids;
+                    if (!sourceIds.length) {
+                      toast("Mindestens eine Playlist wählen");
+                      return;
+                    }
+                    try {
+                      const result = await api("/api/sync/run", { method: "POST", body: { source, target, source_ids: sourceIds } });
+                      toast(result.message || "Sync gestartet");
+                      refreshJobs();
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+              ]),
+            ]),
+          ]
+        ),
+        configCard("Letzte Syncs", "Jobs dieser Sitzung.", ICONS.info, [
           element("div", { id: "hub-jobs", class: "hub-jobs" }, [
-            ...(hub.jobs || []).length
-              ? (hub.jobs || []).map(hubJobRow)
-              : [element("p", { class: "muted", text: "Noch keine Importe in dieser Sitzung." })],
+            ...(data.jobs || []).length
+              ? (data.jobs || []).map(hubJobRow)
+              : [element("p", { class: "muted", text: "Noch kein Sync in dieser Sitzung." })],
           ]),
         ]),
         configCard(
           "iPhone · Shazam",
-          "Kurzbefehl sendet den Shazam-Share-Text an Music Play. URL von MediaSync auf diese App umstellen.",
+          "Kurzbefehl unverändert: POST /api/tracks. Kein neuer Download-Weg — Music Play lädt weiter wie bisher.",
           ICONS.phone,
           [
             element("div", { class: "settings-form" }, [
-              labeledSelect(
-                "hub-default-playlist",
-                "Standard-Playlist für den Kurzbefehl",
-                [{ value: "", label: "Bitte wählen" }, ...playlists.map((item) => ({
-                  value: item.navidromeId || String(item.id || "").replace(/^nd:/, ""),
-                  label: item.name || "Playlist",
-                }))],
-                defaultId
-              ),
               element("div", { class: "field field-span" }, [
                 element("label", { text: "Kurzbefehl-URL" }),
                 element("div", { class: "hub-token" }, [
-                  element("input", { id: "hub-shortcut-url", type: "text", value: shortcutUrl, readonly: "readonly" }),
+                  element("input", { type: "text", value: shortcutUrl, readonly: "readonly" }),
                   element("button", {
                     class: "chip",
                     type: "button",
@@ -3100,7 +3275,7 @@
                 ]),
               ]),
               element("div", { class: "field field-span" }, [
-                element("label", { text: "Token (Header X-MediaSync-Token)" }),
+                element("label", { text: "Token (X-MediaSync-Token)" }),
                 element("div", { class: "hub-token" }, [
                   element("input", { id: "hub-token", type: "text", value: hub.shortcutToken || "", readonly: "readonly" }),
                   element("button", {
@@ -3116,52 +3291,7 @@
                       }
                     },
                   }),
-                  element("button", {
-                    class: "chip",
-                    type: "button",
-                    text: "Neu",
-                    onclick: async () => {
-                      if (!confirm("Token erneuern? Den Kurzbefehl danach anpassen.")) return;
-                      try {
-                        const data = await api("/api/hub/token", { method: "POST" });
-                        if ($("hub-token")) $("hub-token").value = data.shortcutToken || data.token || "";
-                        toast("Neues Token");
-                      } catch (error) {
-                        toast(error.message);
-                      }
-                    },
-                  }),
                 ]),
-              ]),
-              element("ol", { class: "hub-steps" }, [
-                element("li", { html: "Kurzbefehle: <strong>Inhalte von URL abrufen</strong> → POST JSON auf die URL oben." }),
-                element("li", { html: "Header <code>X-MediaSync-Token</code> mit dem Token. Ohne Login sonst 401." }),
-                element("li", { html: "Body: <code>{\"text\": \"Titel von Interpret\", \"async\": true}</code> — Shazam-Teilen liefert genau diesen Text." }),
-                element("li", { text: "Standard-Playlist speichern, sonst lehnt der Kurzbefehl ohne playlist_id ab." }),
-              ]),
-              element("div", { class: "row-buttons" }, [
-                element("button", {
-                  class: "chip solid",
-                  type: "button",
-                  text: "Playlist speichern",
-                  onclick: async () => {
-                    try {
-                      await api("/api/hub", {
-                        method: "PUT",
-                        body: {
-                          default_playlist_id: $("hub-default-playlist").value,
-                          default_playlist_name:
-                            ($("hub-default-playlist").selectedOptions[0] &&
-                              $("hub-default-playlist").selectedOptions[0].textContent) ||
-                            "",
-                        },
-                      });
-                      toast("Standard-Playlist gespeichert");
-                    } catch (error) {
-                      toast(error.message);
-                    }
-                  },
-                }),
               ]),
             ]),
           ]
@@ -3169,28 +3299,15 @@
       ])
     );
 
-    const drop = $("hub-drop");
-    const fileInput = $("hub-file");
-    if (drop && fileInput) {
-      drop.addEventListener("click", () => fileInput.click());
-      drop.addEventListener("dragover", (event) => {
-        event.preventDefault();
-        drop.classList.add("is-over");
-      });
-      drop.addEventListener("dragleave", () => drop.classList.remove("is-over"));
-      drop.addEventListener("drop", (event) => {
-        event.preventDefault();
-        drop.classList.remove("is-over");
-        const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-        uploadFile(file);
-      });
-      fileInput.addEventListener("change", () => {
-        uploadFile(fileInput.files && fileInput.files[0]);
-        fileInput.value = "";
-      });
-    }
-    const busy = (hub.jobs || []).some((job) => job.status === "queued" || job.status === "running");
-    if (busy) setTimeout(refreshJobs, 2000);
+    const paintSourcePicks = () => {
+      const holder = $("sync-source-picks");
+      if (!holder) return;
+      const source = ($("sync-from") && $("sync-from").value) || "navidrome";
+      holder.replaceChildren(syncPickList("sync-src", backendItems(source), ["all"]));
+    };
+    $("sync-from")?.addEventListener("change", paintSourcePicks);
+    paintSourcePicks();
+    if ((data.jobs || []).some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
   }
 
   async function renderSettings() {
@@ -3208,10 +3325,10 @@
       pageHead("Mehr", "Wiedergabe, Verbindungen und Konto."),
       element("div", { class: "more-list" }, [
         moreRow(
-          "Hub",
-          "Shazam, CSV und iPhone-Kurzbefehl nach Navidrome",
-          ICONS.hub,
-          () => navigate({ name: "hub" })
+          "Sync",
+          "Playlists zwischen Music Play, Navidrome und Jellyfin",
+          ICONS.sync,
+          () => navigate({ name: "sync" })
         ),
         moreRow(
           "Konfiguration",
@@ -5335,12 +5452,20 @@
     }
 
     await Promise.all([
-      api("/api/playlists")
-        .then((data) => {
-          state.playlists = data.playlists || [];
-          fillSidebarPlaylists((data.playlists || []).map(localPlaylistEntry));
-        })
-        .catch(() => {}),
+      Promise.all([
+        api("/api/playlists").catch(() => ({ playlists: [], account: [] })),
+        api("/api/navidrome/playlists").catch(() => ({ playlists: [] })),
+        api("/api/jellyfin/playlists").catch(() => ({ playlists: [] })),
+        api("/api/sync").catch(() => ({ visibility: { show: {}, playlists: {} } })),
+      ]).then(([data, nd, jf, sync]) => {
+        state.playlists = data.playlists || [];
+        const vis = (sync && sync.visibility) || { show: {}, playlists: {} };
+        const own = (data.playlists || []).map(localPlaylistEntry).filter((item) => playlistVisible(vis, "local", item.id));
+        const navidrome = (nd.playlists || []).map(navidromePlaylistEntry).filter((item) => playlistVisible(vis, "navidrome", item.id));
+        const jellyfin = (jf.playlists || []).map(jellyfinPlaylistEntry).filter((item) => playlistVisible(vis, "jellyfin", item.id));
+        const youtube = (data.account || []).map(youtubePlaylistEntry).filter((item) => playlistVisible(vis, "youtube", item.id));
+        fillSidebarPlaylists([...own, ...navidrome, ...jellyfin, ...youtube]);
+      }),
       api("/api/navidrome")
         .then((data) => (state.navidrome = data))
         .catch(() => {}),

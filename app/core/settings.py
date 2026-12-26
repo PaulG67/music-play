@@ -9,7 +9,7 @@ from pydantic import BaseModel
 load_dotenv()
 
 APP_NAME = "Music Play"
-APP_VERSION = "1.10.35"
+APP_VERSION = "1.10.36"
 SUBSONIC_API_VERSION = "1.16.1"
 
 CONFIG_DIR = Path(os.getenv("CONFIG_DIR", "/config"))
@@ -117,6 +117,9 @@ class Settings(BaseModel):
     mediasync_user: str = _env("MEDIASYNC_USER", "")
     mediasync_password: str = _env("MEDIASYNC_PASSWORD", "")
     musikat_url: str = os.getenv("MUSIKAT_URL", "").rstrip("/")
+    jellyfin_url: str = os.getenv("JELLYFIN_URL", "").rstrip("/")
+    jellyfin_api_key: str = _env("JELLYFIN_API_KEY", "")
+    jellyfin_user_id: str = _env("JELLYFIN_USER_ID", "")
 
     # OpenID Connect (Pocket ID, Authentik, Authelia, …)
     oidc_issuer: str = os.getenv("OIDC_ISSUER", "").rstrip("/")
