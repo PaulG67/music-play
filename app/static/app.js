@@ -3156,13 +3156,13 @@
     ]);
   }
 
-  function syncVisibilityGroup(id, title, icon, items, selected, shown) {
+  function syncVisibilityGroup(id, title, icon, items, selected, shown, hint) {
     const group = element("section", { class: shown ? "sync-group" : "sync-group is-off" }, [
       element("div", { class: "sync-group-head" }, [
         element("span", { class: "sync-group-mark", html: icon }),
         element("div", { class: "sync-group-titles" }, [
           element("strong", { text: title }),
-          element("span", { text: playlistCountLabel(items) }),
+          element("span", { text: items.length ? playlistCountLabel(items) : hint ? "Nicht geladen" : "Keine Playlists" }),
         ]),
         element("label", { class: "sync-toggle", title: "In Playlists anzeigen" }, [
           element("input", {
@@ -3176,6 +3176,14 @@
       ]),
       syncPickList(id, items, selected),
     ]);
+    if (hint) {
+      group.append(
+        element("p", {
+          class: "sync-pick-empty",
+          text: hint,
+        })
+      );
+    }
     return group;
   }
 
@@ -3192,6 +3200,7 @@
     state.status = status;
     const vis = data.visibility || { show: {}, playlists: {} };
     const catalog = data.catalog || { musicplay: [], navidrome: [], jellyfin: [] };
+    const catalogErrors = catalog.errors || {};
     const jf = data.jellyfin || {};
     const show = vis.show || {};
     const selected = vis.playlists || {};
@@ -3273,9 +3282,20 @@
           ICONS.hub,
           [
             element("div", { class: "sync-visibility" }, [
-              syncVisibilityGroup("vis-local", "Music Play", ICONS.disc, backendItems("musicplay"), selected.local, show.local !== false),
-              syncVisibilityGroup("vis-navidrome", "Navidrome", ICONS.sync, backendItems("navidrome"), selected.navidrome, show.navidrome !== false),
-              syncVisibilityGroup("vis-jellyfin", "Jellyfin", ICONS.eq, backendItems("jellyfin"), selected.jellyfin, show.jellyfin !== false),
+              syncVisibilityGroup("vis-local", "Music Play", ICONS.disc, backendItems("musicplay"), selected.local, show.local !== false, catalogErrors.local),
+              syncVisibilityGroup("vis-navidrome", "Navidrome", ICONS.sync, backendItems("navidrome"), selected.navidrome, show.navidrome !== false, catalogErrors.navidrome),
+              syncVisibilityGroup(
+                "vis-jellyfin",
+                "Jellyfin",
+                ICONS.eq,
+                backendItems("jellyfin"),
+                selected.jellyfin,
+                show.jellyfin !== false,
+                catalogErrors.jellyfin ||
+                  (catalog.jellyfinConfigured && !(catalog.jellyfin || []).length
+                    ? "Verbunden, aber keine Listen gefunden. Der API-Key muss dem Jellyfin-Benutzer gehören, dem die Playlists gehören."
+                    : "")
+              ),
               element("div", { class: "row-buttons" }, [
                 element("button", {
                   class: "chip solid",

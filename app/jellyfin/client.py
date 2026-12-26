@@ -35,15 +35,34 @@ def _map_audio(raw: dict) -> dict:
     }
 
 
-def _map_playlist(raw: dict) -> dict:
+def _is_playlist_item(raw: dict) -> bool:
+    item_type = str(raw.get("Type") or raw.get("type") or "").casefold()
+    return not item_type or item_type in {"playlist", "playlists"}
+
+
+def _map_playlist(raw: dict) -> dict | None:
+    if not isinstance(raw, dict) or not _is_playlist_item(raw):
+        return None
+    playlist_id = str(raw.get("Id") or raw.get("ItemId") or raw.get("Item") or "")
+    if not playlist_id:
+        return None
     return {
-        "id": str(raw.get("Id") or ""),
+        "id": playlist_id,
         "name": str(raw.get("Name") or ""),
         "song_count": int(raw.get("ChildCount") or raw.get("song_count") or 0),
         "source": "jellyfin",
         "kind": "playlist",
-        "jellyfinId": str(raw.get("Id") or ""),
+        "jellyfinId": playlist_id,
     }
+
+
+def _looks_like_playlists_view(view: dict) -> bool:
+    collection = str(view.get("CollectionType") or "").casefold()
+    name = str(view.get("Name") or "").casefold()
+    if collection in {"playlists", "playlist"}:
+        return True
+    tokens = ("playlist", "wiedergabe", "liste de lecture", "lista de reproducción", "afspeellijst")
+    return any(token in name for token in tokens)
 
 
 class JellyfinClient:
@@ -130,28 +149,34 @@ class JellyfinClient:
         return {"ok": True, "version": str(payload.get("Version") or "ok"), "server": str(payload.get("ServerName") or "")}
 
     def resolve_user_id(self) -> str:
-        if self.user_id:
-            return self.user_id
+        for user_id in self._candidate_user_ids():
+            self.user_id = user_id
+            return user_id
+        return self.user_id
+
+    def _candidate_user_ids(self) -> list[str]:
+        ids: list[str] = []
+        stored = str(self.data.get("user_id") or self.user_id or "")
         try:
             me = self._get("/Users/Me")
-            if isinstance(me, dict) and me.get("Id"):
-                self.user_id = str(me["Id"])
-                return self.user_id
+            mine = str((me or {}).get("Id") or "") if isinstance(me, dict) else ""
+            if mine:
+                ids.append(mine)
+                self.user_id = mine
         except JellyfinError:
             pass
+        if stored and stored not in ids:
+            ids.append(stored)
         try:
             users = self._get("/Users")
+            rows = users if isinstance(users, list) else []
+            for user in rows:
+                uid = str((user or {}).get("Id") or "")
+                if uid and uid not in ids:
+                    ids.append(uid)
         except JellyfinError:
-            return self.user_id
-        rows = users if isinstance(users, list) else []
-        for user in rows:
-            if user.get("Policy", {}).get("IsAdministrator"):
-                self.user_id = str(user.get("Id") or "")
-                if self.user_id:
-                    return self.user_id
-        if rows:
-            self.user_id = str(rows[0].get("Id") or "")
-        return self.user_id
+            pass
+        return ids[:24]
 
     def _items_page(self, path: str, params: dict | None = None) -> list:
         payload = self._get(path, params)
@@ -187,80 +212,70 @@ class JellyfinClient:
         return rows
 
     def playlists(self) -> list[dict]:
-        """Jellyfin hides playlists on /Items for many API keys; try user routes too."""
-        user_id = self.resolve_user_id()
+        """Playlists live in a per-user virtual folder; /Items is often empty."""
         found: dict[str, dict] = {}
 
         def ingest(raw_items) -> None:
             for item in raw_items or []:
-                if not isinstance(item, dict) or not item.get("Id"):
-                    continue
                 mapped = _map_playlist(item)
-                if mapped["id"]:
+                if mapped and mapped["id"]:
                     found[mapped["id"]] = mapped
 
-        queries: list[tuple[str, dict]] = []
-        if user_id:
-            queries.append(
-                (
-                    f"/Users/{user_id}/Items",
-                    {
-                        "IncludeItemTypes": "Playlist",
-                        "Recursive": "true",
-                        "Fields": "ChildCount",
-                        "SortBy": "SortName",
-                    },
-                )
-            )
-        queries.append(
-            (
-                "/Items",
-                {
-                    "IncludeItemTypes": "Playlist",
-                    "Recursive": "true",
-                    "Fields": "ChildCount",
-                    "SortBy": "SortName",
-                    **({"UserId": user_id} if user_id else {}),
-                },
-            )
-        )
-
-        errors: list[str] = []
-        for path, params in queries:
+        def try_query(path: str, params: dict | None = None) -> None:
+            nonlocal success
             try:
                 ingest(self._paged_items(path, params))
+                success = True
             except JellyfinError as exc:
                 errors.append(f"{path}: {exc}")
 
-        if user_id:
-            try:
-                views = self._items_page(f"/Users/{user_id}/Views")
-                for view in views:
-                    collection = str(view.get("CollectionType") or "").casefold()
-                    name = str(view.get("Name") or "").casefold()
-                    if collection not in {"playlists", "playlist"} and "playlist" not in name:
-                        continue
-                    view_id = str(view.get("Id") or "")
-                    if not view_id:
-                        continue
-                    ingest(
-                        self._paged_items(
-                            f"/Users/{user_id}/Items",
-                            {
-                                "ParentId": view_id,
-                                "IncludeItemTypes": "Playlist",
-                                "Fields": "ChildCount",
-                                "SortBy": "SortName",
-                            },
-                        )
-                    )
-            except JellyfinError as exc:
-                errors.append(f"views: {exc}")
+        errors: list[str] = []
+        success = False
+        user_ids = self._candidate_user_ids()
+        playlist_query = {"IncludeItemTypes": "Playlist", "Recursive": "true", "Fields": "ChildCount"}
 
-        if not found and errors:
+        for user_id in user_ids:
+            try_query(f"/Users/{user_id}/Items", playlist_query)
+            try:
+                hints = self._get(
+                    "/Search/Hints",
+                    {
+                        "UserId": user_id,
+                        "SearchTerm": "*",
+                        "IncludeItemTypes": "Playlist",
+                        "Limit": "200",
+                    },
+                )
+                ingest((hints or {}).get("SearchHints") if isinstance(hints, dict) else hints)
+            except JellyfinError as exc:
+                errors.append(f"search {user_id}: {exc}")
+            try:
+                views = self._items_page(
+                    f"/Users/{user_id}/Views",
+                    {"IncludeHidden": "true", "IncludeExternalContent": "true"},
+                )
+            except JellyfinError as exc:
+                errors.append(f"views {user_id}: {exc}")
+                views = []
+            likely = [view for view in views if _looks_like_playlists_view(view)]
+            scan = likely or views
+            for view in scan:
+                view_id = str(view.get("Id") or "")
+                if not view_id:
+                    continue
+                try_query(
+                    f"/Users/{user_id}/Items",
+                    {"ParentId": view_id, "IncludeItemTypes": "Playlist", "Fields": "ChildCount"},
+                )
+            if found:
+                break
+
+        try_query("/Items", {**playlist_query, **({"UserId": user_ids[0]} if user_ids else {})})
+
+        if not found and errors and not success:
             raise JellyfinError(errors[0])
         if not found:
-            logger.warning("Jellyfin lieferte keine Playlists (User {})", user_id or "unbekannt")
+            logger.warning("Jellyfin lieferte keine Playlists (User {})", ",".join(user_ids) or "unbekannt")
         mapped = list(found.values())
         mapped.sort(key=lambda item: (item.get("name") or "").casefold())
         return mapped

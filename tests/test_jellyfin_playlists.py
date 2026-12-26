@@ -53,10 +53,36 @@ class JellyfinPlaylistListTests(unittest.TestCase):
                 return {"Id": "me-9"}
             return []
 
-        client = JellyfinClient({"url": "http://jellyfin.test", "api_key": "token", "user_id": ""})
+        client = JellyfinClient({"url": "http://jellyfin.test", "api_key": "token", "user_id": "admin-old"})
         with patch.object(JellyfinClient, "_get", side_effect=fake_get):
             self.assertEqual(client.resolve_user_id(), "me-9")
         self.assertIn("/Users/Me", seen)
+
+    def test_german_playlists_view(self) -> None:
+        def fake_get(path, params=None):
+            params = params or {}
+            if path == "/Users/user-1/Views":
+                return {"Items": [{"Id": "view-pl", "Name": "Wiedergabelisten", "CollectionType": ""}]}
+            if path == "/Users/user-1/Items" and params.get("ParentId") == "view-pl":
+                return {"Items": [{"Id": "pl-de", "Name": "Mix", "Type": "Playlist", "ChildCount": 2}]}
+            return {"Items": []}
+
+        with patch.object(JellyfinClient, "_get", side_effect=fake_get):
+            rows = self.client().playlists()
+        self.assertEqual(rows[0]["id"], "pl-de")
+
+    def test_other_user_when_stored_user_empty(self) -> None:
+        def fake_get(path, params=None):
+            params = params or {}
+            if path == "/Users":
+                return [{"Id": "user-1"}, {"Id": "user-2", "Name": "paul"}]
+            if path == "/Users/user-2/Items" and params.get("IncludeItemTypes") == "Playlist" and not params.get("ParentId"):
+                return {"Items": [{"Id": "pl-u2", "Name": "From Paul", "Type": "Playlist"}]}
+            return {"Items": []}
+
+        with patch.object(JellyfinClient, "_get", side_effect=fake_get):
+            rows = self.client().playlists()
+        self.assertEqual(rows[0]["name"], "From Paul")
 
     def test_empty_without_hard_fail_is_empty_list(self) -> None:
         with patch.object(JellyfinClient, "_get", return_value={"Items": []}):
