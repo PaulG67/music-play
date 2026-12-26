@@ -671,10 +671,16 @@
     });
   }
 
+  function appVersion() {
+    return (document.body && document.body.dataset.version) || "";
+  }
+
   function pageHead(title, subtitle, extra) {
+    const version = appVersion();
     return element("div", { class: "page-head" }, [
       element("div", { class: "page-head-main" }, [
         element("h1", { text: title }),
+        version ? element("p", { class: "page-head-version", text: version }) : null,
         subtitle ? element("p", { text: subtitle }) : null,
       ]),
       extra || null,
