@@ -57,7 +57,7 @@ class MirrorConfigTests(unittest.TestCase):
     def test_defaults(self) -> None:
         view = sync_config.public_mirror()
         self.assertEqual(view["intervalMinutes"], 0)
-        self.assertTrue(view["propagateRemovals"])
+        self.assertFalse(view["propagateRemovals"])
         self.assertIn("musicplay", view["backends"])
 
     def test_save_mirror_keeps_visibility(self) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -118,6 +120,24 @@ async def jellyfin_playlist(request: Request, playlist_id: str):
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@router.post("/sync/plan")
+async def plan_sync(request: Request, payload: dict = Body(None)):
+    _require_session(request)
+    payload = payload or {}
+    backends = payload.get("backends")
+    names = payload.get("names") or payload.get("playlists")
+    try:
+        return await run_in_threadpool(
+            partial(
+                sync_service.plan_mirror,
+                backends=list(backends) if isinstance(backends, list) else None,
+                names=list(names) if isinstance(names, list) else None,
+            )
+        )
+    except sync_service.SyncError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.put("/sync/mirror")
 async def save_mirror(request: Request, payload: dict = Body(...)):
     _require_session(request)
@@ -148,7 +168,7 @@ async def run_sync(request: Request, payload: dict = Body(...)):
             result = sync_service.start_mirror(
                 backends=list(backends) if isinstance(backends, list) else None,
                 names=list(names) if isinstance(names, list) else None,
-                propagate_removals=None if removals is None else bool(removals),
+                propagate_removals=bool(removals),
             )
     except sync_service.SyncError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

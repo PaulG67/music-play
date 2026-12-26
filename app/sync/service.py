@@ -22,6 +22,7 @@ from app.sync import config as sync_config
 from app.sync.merge import merge_membership, playlist_slug, track_key
 
 BACKENDS = ("musicplay", "navidrome", "jellyfin")
+BACKEND_LABELS = {"musicplay": "Music Play", "navidrome": "Navidrome", "jellyfin": "Jellyfin"}
 _mirror_lock = threading.Lock()
 _mirror_active = False
 _started_at = time.time()
@@ -481,6 +482,43 @@ def _display_name(group: dict[str, dict], slug: str) -> str:
     return slug
 
 
+def _selected_slugs(groups: dict[str, dict], wanted_names: list[str] | None) -> list[str]:
+    names = [str(item) for item in (wanted_names or []) if str(item).strip()]
+    if not names or "all" in {item.strip().casefold() for item in names}:
+        return sorted(groups)
+    wanted = {playlist_slug(item) for item in names}
+    return sorted(slug for slug in groups if slug in wanted)
+
+
+def _track_label(track: dict, key: str) -> dict:
+    title = str((track or {}).get("title") or "")
+    artist = str((track or {}).get("artist") or "")
+    if not title and "|" in key:
+        artist, title = key.split("|", 1)
+    return {"key": key, "title": title or "Titel", "artist": artist}
+
+
+def _load_group_state(group: dict[str, dict], backends: list[str]) -> tuple[dict[str, dict], list[list[str]], dict[str, dict]]:
+    samples: dict[str, dict] = {}
+    currents: list[list[str]] = []
+    per: dict[str, dict] = {}
+    for backend in backends:
+        item = group.get(backend)
+        if not item:
+            continue
+        _title, tracks = _safe_tracks(backend, str(item.get("id") or ""))
+        keys: list[str] = []
+        for track in tracks:
+            key = track_key(track)
+            if not key:
+                continue
+            keys.append(key)
+            samples.setdefault(key, track)
+        currents.append(keys)
+        per[backend] = {"id": str(item.get("id") or ""), "keys": keys}
+    return samples, currents, per
+
+
 def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
     dest = _ensure_musicplay_playlist(name, playlist_id)
     with session_scope() as session:
@@ -597,30 +635,13 @@ def _apply_backend(backend: str, name: str, playlist_id: str | None, desired: li
 
 
 def mirror_one(*, name: str, group: dict[str, dict], backends: list[str], matchers: _Matchers, removals: bool) -> dict:
-    samples: dict[str, dict] = {}
-    currents: list[list[str]] = []
-    loaded: dict[str, list[dict]] = {}
-    for backend in backends:
-        item = group.get(backend)
-        if not item:
-            continue
-        _title, tracks = _safe_tracks(backend, str(item.get("id") or ""))
-        loaded[backend] = tracks
-        keys = []
-        for track in tracks:
-            key = track_key(track)
-            if not key:
-                continue
-            keys.append(key)
-            samples.setdefault(key, track)
-        currents.append(keys)
+    samples, currents, per = _load_group_state(group, backends)
     snapshot = sync_config.snapshot_for(name)
     desired = merge_membership(snapshot, currents, removals=removals)
     results = []
     added = removed = missing = 0
     for backend in backends:
-        item = group.get(backend)
-        target_id = str(item.get("id") or "") if item else None
+        target_id = str((per.get(backend) or {}).get("id") or "") or None
         try:
             result = _apply_backend(backend, name, target_id, desired, samples, matchers)
             results.append({"backend": backend, **result})
@@ -642,6 +663,52 @@ def mirror_one(*, name: str, group: dict[str, dict], backends: list[str], matche
     }
 
 
+def plan_mirror(*, backends: list[str] | None = None, names: list[str] | None = None) -> dict:
+    cfg = sync_config.load().get("mirror") or {}
+    selected = available_backends(backends if backends is not None else cfg.get("backends"))
+    if len(selected) < 2:
+        raise SyncError("Mindestens zwei Server brauchen eine Verbindung (Music Play plus Navidrome oder Jellyfin).")
+    wanted_names = [str(item) for item in (names if names is not None else cfg.get("playlists") or ["all"]) if str(item).strip()]
+    token = nd_context.bind(auth_store.navidrome_credentials(auth_store.username()))
+    try:
+        data = catalog()
+        groups = _group_catalog(data, selected)
+        slugs = _selected_slugs(groups, wanted_names)
+        if not slugs:
+            raise SyncError("Keine Playlists zum Abgleichen.")
+        additions: list[dict] = []
+        removals: list[dict] = []
+        for slug in slugs:
+            display = _display_name(groups[slug], slug)
+            samples, currents, per = _load_group_state(groups[slug], selected)
+            snapshot = sync_config.snapshot_for(display)
+            desired_add = set(merge_membership(snapshot, currents, removals=False))
+            desired_drop = set(merge_membership(snapshot, currents, removals=True))
+            for backend in selected:
+                have = set((per.get(backend) or {}).get("keys") or [])
+                label = BACKEND_LABELS.get(backend, backend)
+                for key in desired_add:
+                    if key in have:
+                        continue
+                    sample = samples.get(key) or {}
+                    additions.append({"playlist": display, "backend": backend, "backendLabel": label, **_track_label(sample, key)})
+                for key in have:
+                    if key in desired_drop:
+                        continue
+                    sample = samples.get(key) or {}
+                    removals.append({"playlist": display, "backend": backend, "backendLabel": label, **_track_label(sample, key)})
+        return {
+            "backends": selected,
+            "playlistCount": len(slugs),
+            "addCount": len(additions),
+            "removeCount": len(removals),
+            "additions": additions[:40],
+            "removals": removals[:40],
+        }
+    finally:
+        nd_context.reset(token)
+
+
 def start_mirror(
     *,
     backends: list[str] | None = None,
@@ -653,7 +720,7 @@ def start_mirror(
     selected = available_backends(backends if backends is not None else cfg.get("backends"))
     if len(selected) < 2:
         raise SyncError("Mindestens zwei Server brauchen eine Verbindung (Music Play plus Navidrome oder Jellyfin).")
-    removals = cfg.get("propagate_removals", True) if propagate_removals is None else bool(propagate_removals)
+    removals = bool(propagate_removals)
     wanted_names = [str(item) for item in (names if names is not None else cfg.get("playlists") or ["all"]) if str(item).strip()]
     with _mirror_lock:
         if _mirror_active:
@@ -664,7 +731,7 @@ def start_mirror(
             {
                 "type": "playlist_sync",
                 "artist": "",
-                "title": "Überall abgleichen",
+                "title": "Untereinander abgleichen",
                 "total": 1,
                 "source": "+".join(selected),
                 "target": "all",
@@ -684,12 +751,7 @@ def start_mirror(
         try:
             data = catalog()
             groups = _group_catalog(data, selected)
-            if not wanted_names or "all" in {item.strip().casefold() for item in wanted_names}:
-                slugs = list(groups)
-            else:
-                wanted = {playlist_slug(item) for item in wanted_names}
-                slugs = [slug for slug in groups if slug in wanted]
-            slugs.sort()
+            slugs = _selected_slugs(groups, wanted_names)
             hub_jobs.update(job_id, total=max(len(slugs), 1))
             if not slugs:
                 raise SyncError("Keine Playlists zum Abgleichen.")
@@ -747,7 +809,7 @@ def _tick_mirror() -> None:
         return
     if _mirror_active:
         return
-    start_mirror()
+    start_mirror(propagate_removals=False)
 
 
 def _mirror_loop() -> None:

@@ -23,7 +23,7 @@ def _defaults() -> dict:
             "backends": list(MIRROR_BACKENDS),
             "playlists": ["all"],
             "interval_minutes": 0,
-            "propagate_removals": True,
+            "propagate_removals": False,
             "last_run": 0,
         },
         "snapshots": {},
@@ -143,7 +143,7 @@ def public_mirror() -> dict:
         "backends": list(data.get("backends") or MIRROR_BACKENDS),
         "playlists": list(data.get("playlists") or ["all"]),
         "intervalMinutes": int(data.get("interval_minutes") or 0),
-        "propagateRemovals": bool(data.get("propagate_removals", True)),
+        "propagateRemovals": bool(data.get("propagate_removals", False)),
         "lastRun": data.get("last_run") or 0,
     }
 

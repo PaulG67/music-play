@@ -3084,9 +3084,51 @@
         backends: selectedMirrorBackends(),
         playlists: syncSelectedIds("sync-names"),
         interval_minutes: Number($("sync-interval")?.value || 0),
-        propagate_removals: $("sync-removals")?.checked !== false,
+        propagate_removals: false,
       },
     });
+  }
+
+  function mirrorRunBody(removals) {
+    return {
+      mode: "mirror",
+      backends: selectedMirrorBackends(),
+      names: syncSelectedIds("sync-names"),
+      propagate_removals: Boolean(removals),
+    };
+  }
+
+  function openRemovalSheet(plan, onConfirm) {
+    const rows = (plan.removals || []).map((item) =>
+      element("div", { class: "sync-drop-row" }, [
+        element("strong", { text: [item.artist, item.title].filter(Boolean).join(" – ") || "Titel" }),
+        element("span", { text: `${item.playlist || ""} · ${item.backendLabel || item.backend || ""}`.trim() }),
+      ])
+    );
+    const extra = Math.max(0, (plan.removeCount || 0) - rows.length);
+    openSheet("Löschungen bestätigen", [
+      element("p", {
+        class: "muted",
+        text: `${plan.addCount || 0} Titel würden ergänzt, ${plan.removeCount || 0} würden entfernt. Löschen nur, wenn du das wirklich willst.`,
+      }),
+      element("div", { class: "sheet-list" }, rows),
+      extra ? element("p", { class: "muted", text: `und ${extra} weitere` }) : null,
+      element("div", { class: "sheet-footer" }, [
+        element("button", {
+          class: "chip danger",
+          type: "button",
+          text: "Löschen bestätigen",
+          onclick: () => onConfirm(true),
+        }),
+        element("button", {
+          class: "chip solid",
+          type: "button",
+          text: "Nur ergänzen",
+          onclick: () => onConfirm(false),
+        }),
+        element("button", { class: "chip", type: "button", text: "Abbrechen", onclick: closeSheet }),
+      ]),
+    ]);
   }
 
   function syncVisibilityGroup(id, title, icon, items, selected, shown) {
@@ -3244,20 +3286,13 @@
           ]
         ),
         configCard(
-          "Überall aktuell halten",
-          "Änderungen an einer Stelle — dazu oder weg — werden auf Music Play, Navidrome und Jellyfin nachgezogen. Es wird nichts neu heruntergeladen, nur Titel die schon in der jeweiligen Bibliothek liegen.",
+          "Untereinander synchronisieren",
+          "Music Play, Navidrome und Jellyfin gleichen sich gegenseitig ab — nicht nur von einem Server zum anderen. Es wird nichts neu heruntergeladen, nur Titel die schon in der jeweiligen Bibliothek liegen. Löschungen musst du extra bestätigen.",
           ICONS.sync,
           [
             element("div", { class: "settings-form" }, [
+              element("p", { class: "sync-mesh", text: "Music Play  ↔  Navidrome  ↔  Jellyfin" }),
               element("div", { class: "sync-backends", id: "sync-backends" }),
-              element("label", { class: "sync-flag" }, [
-                element("input", {
-                  type: "checkbox",
-                  id: "sync-removals",
-                  checked: (data.mirror || {}).propagateRemovals !== false ? "checked" : null,
-                }),
-                element("span", { text: "Entfernte Titel auch auf den anderen Servern löschen" }),
-              ]),
               labeledSelect(
                 "sync-interval",
                 "Automatisch",
@@ -3293,17 +3328,25 @@
                   onclick: async () => {
                     try {
                       await saveMirrorSettings();
-                      const result = await api("/api/sync/run", {
+                      toast("Prüfe Änderungen …");
+                      const plan = await api("/api/sync/plan", {
                         method: "POST",
                         body: {
-                          mode: "mirror",
                           backends: selectedMirrorBackends(),
                           names: syncSelectedIds("sync-names"),
-                          propagate_removals: $("sync-removals")?.checked !== false,
                         },
                       });
-                      toast(result.message || "Abgleich gestartet");
-                      refreshJobs();
+                      const run = async (removals) => {
+                        closeSheet();
+                        const result = await api("/api/sync/run", { method: "POST", body: mirrorRunBody(removals) });
+                        toast(result.message || "Abgleich gestartet");
+                        refreshJobs();
+                      };
+                      if ((plan.removeCount || 0) > 0) {
+                        openRemovalSheet(plan, run);
+                        return;
+                      }
+                      await run(false);
                     } catch (error) {
                       toast(error.message);
                     }

@@ -694,6 +694,8 @@ svg { fill: currentColor; }
 .chip.active { background: #fff; color: #000; }
 .chip.solid { background: var(--accent); color: #000; }
 .chip.solid:hover { background: var(--accent-hover); }
+.chip.danger { background: #e85d5d; color: #fff; }
+.chip.danger:hover { background: #ff6b6b; }
 
 .tabs { display: flex; gap: 8px; margin-bottom: 14px; overflow-x: auto; }
 
@@ -1549,12 +1551,29 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid var(--hairline);
 }
 .sync-visibility .row-buttons { margin-top: 4px; }
+.sync-mesh {
+  margin: 0 0 10px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-dim);
+}
 .sync-backends {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin: 0 0 12px;
 }
+.sync-drop-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+.sync-drop-row strong { font-size: 14px; }
+.sync-drop-row span { font-size: 12px; color: var(--text-dim); }
 .sync-backend {
   display: flex;
   align-items: center;
