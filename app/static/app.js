@@ -1863,7 +1863,11 @@
         const status = await api("/api/navidrome").catch(() => state.navidrome || {});
         return { configured: Boolean(status && status.configured), playlists: [], error: "Navidrome-Playlists nicht ladbar" };
       }),
-      api("/api/jellyfin/playlists").catch(() => ({ configured: false, playlists: [] })),
+      api("/api/jellyfin/playlists").catch((error) => ({
+        configured: true,
+        playlists: [],
+        error: error.message || "Jellyfin-Playlists nicht ladbar",
+      })),
       api("/api/sync").catch(() => ({ visibility: { show: {}, playlists: {} } })),
     ]);
     if (stale(gen)) return;
@@ -1872,7 +1876,11 @@
     const ownAll = (playlists.playlists || []).map(localPlaylistEntry);
     const youtubeAll = (playlists.account || []).map(youtubePlaylistEntry);
     const ndConfigured = Boolean(navidromeLists.configured || navidromeReady() || (navidromeLists.playlists || []).length);
-    const jfConfigured = Boolean(jellyfinLists.configured || (jellyfinLists.playlists || []).length);
+    const jfConfigured = Boolean(
+      jellyfinLists.configured ||
+        (syncState.jellyfin && syncState.jellyfin.configured) ||
+        (jellyfinLists.playlists || []).length
+    );
     const navidromeAll = (navidromeLists.playlists || []).map(navidromePlaylistEntry);
     const jellyfinAll = (jellyfinLists.playlists || []).map(jellyfinPlaylistEntry);
     const own = ownAll.filter((item) => playlistVisible(visibility, "local", item.id));
@@ -1937,6 +1945,17 @@
         );
         return;
       }
+      if (!items.length && filter === "jellyfin") {
+        results.replaceChildren(
+          element("div", {
+            class: "empty",
+            text:
+              jellyfinLists.error ||
+              "In Jellyfin sind keine Playlists sichtbar. Unter Sync die Anzeige prüfen oder Jellyfin erneut testen.",
+          })
+        );
+        return;
+      }
       if (!items.length && (query || filter !== "all")) {
         results.replaceChildren(element("div", { class: "empty", text: "Keine Playlists zu diesem Filter." }));
         return;
@@ -1979,6 +1998,12 @@
         ? element("div", { class: "connection-status bad" }, [
             element("strong", { text: "Navidrome-Playlists nicht geladen" }),
             element("span", { text: navidromeLists.error }),
+          ])
+        : null,
+      jellyfinLists.error
+        ? element("div", { class: "connection-status bad" }, [
+            element("strong", { text: "Jellyfin-Playlists nicht geladen" }),
+            element("span", { text: jellyfinLists.error }),
           ])
         : null,
       element("div", { class: "playlist-toolbar" }, [
