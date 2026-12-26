@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from app.core.logging import logger
 from app.hub import config as hub_config
 from app.hub import jobs as hub_jobs
 from app.hub import parse as hub_parse
+from app.hub import shortcut as hub_shortcut
 from app.hub.auth import require_hub_access, unauthorized_json
 from app.hub.service import start_import
 from app.navidrome import config as navidrome_config
@@ -63,6 +64,9 @@ class BatchAddRequest(BaseModel):
 
 def _tracks_from_payload(payload: AddTrackRequest) -> tuple[list[dict], bool]:
     from_shortcut = bool((payload.text or "").strip())
+    title = (payload.title or "").strip()
+    artist = (payload.artist or "").strip()
+    album = (payload.album or "").strip()
     if (payload.csv_text or "").strip():
         return hub_parse.parse_csv_text(payload.csv_text), False
     if (payload.youtube_url or "").strip():
@@ -70,28 +74,21 @@ def _tracks_from_payload(payload: AddTrackRequest) -> tuple[list[dict], bool]:
         return (
             [
                 {
-                    "artist": (payload.artist or "").strip(),
-                    "title": (payload.title or "").strip(),
-                    "album": (payload.album or "").strip(),
+                    "artist": artist,
+                    "title": title,
+                    "album": album,
                     "youtube_url": payload.youtube_url.strip(),
                     "id": video_id,
                 }
             ],
             False,
         )
+    if title and artist:
+        return ([{"artist": artist, "title": title, "album": album}], True)
     if (payload.text or "").strip():
         parsed = hub_parse.parse_import_text(payload.text)
         return parsed["tracks"], from_shortcut
-    return (
-        [
-            {
-                "artist": (payload.artist or "").strip(),
-                "title": (payload.title or "").strip(),
-                "album": (payload.album or "").strip(),
-            }
-        ],
-        False,
-    )
+    return ([{"artist": artist, "title": title, "album": album}], False)
 
 
 def _ensure_navidrome() -> None:
@@ -191,6 +188,14 @@ async def get_job(request: Request, job_id: str):
     return job
 
 
+def _public_origin(request: Request) -> str:
+    forwarded = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if forwarded:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        return f"{proto}://{forwarded}".rstrip("/")
+    return str(request.base_url).rstrip("/")
+
+
 @router.get("/hub")
 async def hub_status(request: Request):
     require_hub_access(request)
@@ -198,7 +203,35 @@ async def hub_status(request: Request):
         **hub_config.public_view(),
         "navidromeConfigured": navidrome_config.configured(),
         "jobs": [hub_jobs.snapshot(item) for item in hub_jobs.list_jobs()],
+        "shortcutName": hub_shortcut.SHORTCUT_NAME,
+        "tracksUrl": f"{_public_origin(request)}/api/tracks",
     }
+
+
+@router.get("/hub/shortcut")
+@router.get("/hub/shortcut/{filename}")
+async def download_shortcut(request: Request, filename: str | None = None):
+    try:
+        require_hub_access(request)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            return unauthorized_json()
+        raise
+    settings = hub_config.load()
+    payload = hub_shortcut.shortcut_bytes(
+        tracks_url=f"{_public_origin(request)}/api/tracks",
+        token=str(settings.get("shortcut_token") or ""),
+        playlist_name=str(settings.get("default_playlist_name") or "Shazam"),
+    )
+    name = hub_shortcut.SHORTCUT_FILENAME
+    return Response(
+        content=payload,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.put("/hub")

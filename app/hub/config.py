@@ -63,12 +63,23 @@ def load() -> dict:
         return _read_unlocked()
 
 
+def _payload_text(payload: dict, *keys: str, fallback: str = "") -> str:
+    for key in keys:
+        if key in payload and payload[key] is not None:
+            return clean_secret(str(payload[key]))
+    return fallback
+
+
 def save(payload: dict) -> dict:
     global _cache
     current = load()
     data = {
-        "default_playlist_id": clean_secret(str(payload.get("default_playlist_id") or "")),
-        "default_playlist_name": clean_secret(str(payload.get("default_playlist_name") or "")),
+        "default_playlist_id": _payload_text(
+            payload, "default_playlist_id", "defaultPlaylistId", fallback=current.get("default_playlist_id") or ""
+        ),
+        "default_playlist_name": _payload_text(
+            payload, "default_playlist_name", "defaultPlaylistName", fallback=current.get("default_playlist_name") or ""
+        ),
         "shortcut_token": current.get("shortcut_token") or secrets.token_urlsafe(24),
     }
     if payload.get("regenerate_token"):

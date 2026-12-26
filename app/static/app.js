@@ -2732,6 +2732,141 @@
     );
   }
 
+  const SHAZAM_SHORTCUT_NAME = "Add 2 MusikPlay";
+
+  function isIosDevice() {
+    const ua = navigator.userAgent || "";
+    return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  }
+
+  function shazamShortcutFileUrl(token) {
+    const params = new URLSearchParams();
+    if (token) params.set("hub_token", token);
+    return `${location.origin}/api/hub/shortcut/${encodeURIComponent(SHAZAM_SHORTCUT_NAME)}.shortcut?${params}`;
+  }
+
+  async function saveShazamHubSettings() {
+    const name = ($("hub-playlist") && $("hub-playlist").value.trim()) || "";
+    await api("/api/hub", { method: "PUT", body: { default_playlist_name: name || "Shazam" } });
+  }
+
+  async function installShazamShortcut(token) {
+    try {
+      await saveShazamHubSettings();
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    const fileUrl = shazamShortcutFileUrl(token);
+    if (isIosDevice()) {
+      location.href = `shortcuts://import-shortcut?url=${encodeURIComponent(fileUrl)}&name=${encodeURIComponent(SHAZAM_SHORTCUT_NAME)}`;
+      toast("Kurzbefehl in „Kurzbefehle“ öffnen und hinzufügen.");
+      return;
+    }
+    toast("Bitte auf dem iPhone in Safari oder Music Play tippen.");
+    window.location.assign(fileUrl);
+  }
+
+  function shazamSettings(hub) {
+    const token = hub.shortcutToken || "";
+    const shortcutUrl = hub.tracksUrl || `${location.origin}/api/tracks`;
+    return configCard(
+      "iPhone · Shazam",
+      "Auf dem iPhone speichert der Button den Kurzbefehl „Add 2 MusikPlay“. Danach erscheint er in Shazam unter Senden an.",
+      ICONS.phone,
+      [
+        element("div", { class: "settings-form" }, [
+          labeledInput("hub-playlist", "Ziel-Playlist", {
+            type: "text",
+            value: hub.defaultPlaylistName || "Shazam",
+            placeholder: "Shazam",
+            hint: "Neue Shazam-Treffer landen in dieser Playlist.",
+          }),
+          element("div", { class: "row-buttons" }, [
+            element("button", {
+              class: "chip solid",
+              type: "button",
+              text: "Kurzbefehl auf iPhone speichern",
+              onclick: () => installShazamShortcut(token),
+            }),
+            element("button", {
+              class: "chip",
+              type: "button",
+              text: "Playlist speichern",
+              onclick: async () => {
+                try {
+                  await saveShazamHubSettings();
+                  toast("Playlist gespeichert");
+                } catch (error) {
+                  toast(error.message);
+                }
+              },
+            }),
+          ]),
+          element("ol", { class: "hub-steps" }, [
+            element("li", { text: "Button auf dem iPhone tippen und „Add 2 MusikPlay“ hinzufügen." }),
+            element("li", { text: "In Shazam einen Titel erkennen, dann Senden an → Add 2 MusikPlay." }),
+            element("li", {
+              text: "Falls iOS den Import blockiert: Einstellungen → Kurzbefehle → Erweitert → Unbekannte Kurzbefehle erlauben.",
+            }),
+          ]),
+          element("div", { class: "field field-span" }, [
+            element("label", { text: "Kurzbefehl-URL" }),
+            element("div", { class: "hub-token" }, [
+              element("input", { type: "text", value: shortcutUrl, readonly: "readonly" }),
+              element("button", {
+                class: "chip",
+                type: "button",
+                text: "Kopieren",
+                onclick: async () => {
+                  try {
+                    await navigator.clipboard.writeText(shortcutUrl);
+                    toast("URL kopiert");
+                  } catch (error) {
+                    toast(shortcutUrl);
+                  }
+                },
+              }),
+            ]),
+          ]),
+          element("div", { class: "field field-span" }, [
+            element("label", { text: "Token (X-MediaSync-Token)" }),
+            element("div", { class: "hub-token" }, [
+              element("input", { id: "hub-token", type: "text", value: token, readonly: "readonly" }),
+              element("button", {
+                class: "chip",
+                type: "button",
+                text: "Kopieren",
+                onclick: async () => {
+                  try {
+                    await navigator.clipboard.writeText($("hub-token").value);
+                    toast("Token kopiert");
+                  } catch (error) {
+                    toast("Token nicht kopierbar");
+                  }
+                },
+              }),
+              element("button", {
+                class: "chip",
+                type: "button",
+                text: "Neu erzeugen",
+                onclick: async () => {
+                  try {
+                    await api("/api/hub/token", { method: "POST" });
+                    toast("Neues Token — Kurzbefehl danach neu speichern.");
+                    render(state.route, true);
+                  } catch (error) {
+                    toast(error.message);
+                  }
+                },
+              }),
+            ]),
+          ]),
+        ]),
+      ]
+    );
+  }
+
   function loginGateSettings(status) {
     const loginOn = status.loginRequired !== false && !status.needsSetup;
     return configCard(
@@ -3197,10 +3332,9 @@
     const gen = renderGen;
     setTitle("Sync");
     loading(gen);
-    const [status, data, hub] = await Promise.all([
+    const [status, data] = await Promise.all([
       api("/api/status"),
       api("/api/sync"),
-      api("/api/hub").catch(() => ({})),
     ]);
     if (stale(gen)) return;
     state.status = status;
@@ -3211,8 +3345,6 @@
     const show = vis.show || {};
     const selected = vis.playlists || {};
     data.mirror = data.mirror || vis.mirror || {};
-    const shortcutUrl = `${location.origin}/api/tracks`;
-
     const refreshJobs = async () => {
       if (stale(gen) || (state.route && state.route.name !== "sync" && state.route.name !== "hub")) return;
       try {
@@ -3414,53 +3546,6 @@
               : [element("p", { class: "muted", text: "Noch kein Sync in dieser Sitzung." })],
           ]),
         ]),
-        configCard(
-          "iPhone · Shazam",
-          "Kurzbefehl unverändert: POST /api/tracks. Kein neuer Download-Weg — Music Play lädt weiter wie bisher.",
-          ICONS.phone,
-          [
-            element("div", { class: "settings-form" }, [
-              element("div", { class: "field field-span" }, [
-                element("label", { text: "Kurzbefehl-URL" }),
-                element("div", { class: "hub-token" }, [
-                  element("input", { type: "text", value: shortcutUrl, readonly: "readonly" }),
-                  element("button", {
-                    class: "chip",
-                    type: "button",
-                    text: "Kopieren",
-                    onclick: async () => {
-                      try {
-                        await navigator.clipboard.writeText(shortcutUrl);
-                        toast("URL kopiert");
-                      } catch (error) {
-                        toast(shortcutUrl);
-                      }
-                    },
-                  }),
-                ]),
-              ]),
-              element("div", { class: "field field-span" }, [
-                element("label", { text: "Token (X-MediaSync-Token)" }),
-                element("div", { class: "hub-token" }, [
-                  element("input", { id: "hub-token", type: "text", value: hub.shortcutToken || "", readonly: "readonly" }),
-                  element("button", {
-                    class: "chip",
-                    type: "button",
-                    text: "Kopieren",
-                    onclick: async () => {
-                      try {
-                        await navigator.clipboard.writeText($("hub-token").value);
-                        toast("Token kopiert");
-                      } catch (error) {
-                        toast("Token nicht kopierbar");
-                      }
-                    },
-                  }),
-                ]),
-              ]),
-            ]),
-          ]
-        ),
       ])
     );
 
@@ -3545,7 +3630,10 @@
     const gen = renderGen;
     setTitle("Konfiguration");
     loading(gen);
-    const status = await api("/api/status");
+    const [status, hub] = await Promise.all([
+      api("/api/status"),
+      api("/api/hub").catch(() => ({})),
+    ]);
     if (stale(gen)) return;
     status.cache = status.cache || { tracks: 0, bytes: 0 };
     state.status = status;
@@ -3577,6 +3665,7 @@
         musikatSettings(status),
         mediasyncSettings(status),
         amperfySettings(status),
+        shazamSettings(hub || {}),
         configCard("System", "Speicher, Dienste und App-Version.", ICONS.info, [
           element("dl", { class: "info" }, [
             element("dt", { text: "Version" }),
