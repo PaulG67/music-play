@@ -16,17 +16,26 @@ class JellyfinError(RuntimeError):
         self.status_code = status_code
 
 
+def _artist_name(raw: dict) -> str:
+    for key in ("Artists", "ArtistItems", "AlbumArtists"):
+        value = raw.get(key)
+        if not isinstance(value, list) or not value:
+            continue
+        first = value[0]
+        if isinstance(first, str) and first.strip():
+            return first.strip()
+        if isinstance(first, dict):
+            name = str(first.get("Name") or first.get("name") or "").strip()
+            if name:
+                return name
+    return str(raw.get("AlbumArtist") or raw.get("Artist") or "").strip()
+
+
 def _map_audio(raw: dict) -> dict:
-    artists = raw.get("Artists") or []
-    artist = ""
-    if isinstance(artists, list) and artists:
-        artist = str(artists[0] or "")
-    if not artist:
-        artist = str(raw.get("AlbumArtist") or raw.get("Artist") or "")
     return {
         "id": str(raw.get("Id") or ""),
         "title": str(raw.get("Name") or raw.get("title") or ""),
-        "artist": artist,
+        "artist": _artist_name(raw),
         "album": str(raw.get("Album") or ""),
         "duration": int(raw.get("RunTimeTicks") or 0) // 10_000_000 if raw.get("RunTimeTicks") else 0,
         "source": "jellyfin",
@@ -282,11 +291,25 @@ class JellyfinClient:
 
     def playlist(self, playlist_id: str) -> dict:
         user_id = self.resolve_user_id()
-        params = {"Fields": "Artists,Album,Path"}
+        fields = "Artists,ArtistItems,Album,AlbumArtists,AlbumArtist,Path,PlaylistItemId"
+        params = {"Fields": fields}
         if user_id:
             params["UserId"] = user_id
-        payload = self._get(f"/Playlists/{playlist_id}/Items", params)
-        items = payload.get("Items") if isinstance(payload, dict) else payload
+        items = []
+        try:
+            payload = self._get(f"/Playlists/{playlist_id}/Items", params)
+            items = payload.get("Items") if isinstance(payload, dict) else payload
+        except JellyfinError:
+            items = []
+        if not items and user_id:
+            try:
+                payload = self._get(
+                    f"/Users/{user_id}/Items",
+                    {"ParentId": playlist_id, "Fields": fields, "Limit": "2000"},
+                )
+                items = payload.get("Items") if isinstance(payload, dict) else payload
+            except JellyfinError:
+                items = []
         tracks = [_map_audio(item) for item in items or [] if isinstance(item, dict)]
         name = ""
         try:
@@ -307,13 +330,24 @@ class JellyfinClient:
             "Recursive": "true",
             "SearchTerm": query,
             "Limit": str(limit),
-            "Fields": "Artists,Album",
+            "Fields": "Artists,ArtistItems,Album,AlbumArtists,AlbumArtist",
         }
+        paths: list[tuple[str, dict]] = []
         if user_id:
-            params["UserId"] = user_id
-        payload = self._get("/Items", params)
-        items = payload.get("Items") if isinstance(payload, dict) else payload
-        return [_map_audio(item) for item in items or [] if isinstance(item, dict)]
+            paths.append((f"/Users/{user_id}/Items", dict(params)))
+            paths.append(("/Items", {**params, "UserId": user_id}))
+        else:
+            paths.append(("/Items", params))
+        for path, query_params in paths:
+            try:
+                payload = self._get(path, query_params)
+            except JellyfinError:
+                continue
+            items = payload.get("Items") if isinstance(payload, dict) else payload
+            mapped = [_map_audio(item) for item in items or [] if isinstance(item, dict)]
+            if mapped:
+                return mapped
+        return []
 
     def find_track(self, track: dict) -> dict | None:
         query = " ".join(part for part in (track.get("artist"), track.get("title")) if part).strip()
@@ -324,7 +358,11 @@ class JellyfinClient:
         user_id = self.resolve_user_id()
         if not user_id:
             raise JellyfinError("Jellyfin-Benutzer-ID fehlt", 400)
-        payload = self._post("/Playlists", json={"Name": name, "UserId": user_id, "MediaType": "Audio"})
+        payload = None
+        try:
+            payload = self._post("/Playlists", json={"Name": name, "UserId": user_id, "MediaType": "Audio"})
+        except JellyfinError:
+            payload = self._post("/Playlists", params={"Name": name, "UserId": user_id, "MediaType": "Audio"})
         if isinstance(payload, dict):
             playlist_id = str(payload.get("Id") or payload.get("id") or "")
             if playlist_id:
@@ -339,7 +377,26 @@ class JellyfinClient:
         if not ids:
             return
         user_id = self.resolve_user_id()
-        self._post(f"/Playlists/{playlist_id}/Items", params={"Ids": ",".join(ids), "UserId": user_id})
+        joined = ",".join(ids)
+        attempts: list[dict] = []
+        if user_id:
+            attempts.extend(
+                [
+                    {"ids": joined, "userId": user_id},
+                    {"ids": joined, "UserId": user_id},
+                    {"Ids": joined, "userId": user_id},
+                ]
+            )
+        attempts.append({"ids": joined})
+        last_error: JellyfinError | None = None
+        for params in attempts:
+            try:
+                self._post(f"/Playlists/{playlist_id}/Items", params=params)
+                return
+            except JellyfinError as exc:
+                last_error = exc
+        if last_error:
+            raise last_error
 
     def remove_items(self, playlist_id: str, entry_ids: list[str]) -> None:
         ids = [item for item in entry_ids if item]

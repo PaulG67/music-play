@@ -14,7 +14,7 @@ for _name, _subdir in (("CONFIG_DIR", "config"), ("CACHE_DIR", "cache"), ("LOG_D
     os.environ[_name] = str(path)
 
 from app.sync import config as sync_config
-from app.sync.merge import merge_membership, playlist_slug, track_key
+from app.sync.merge import membership_updates, merge_membership, playlist_slug, track_key
 
 
 class MergeMembershipTests(unittest.TestCase):
@@ -37,6 +37,16 @@ class MergeMembershipTests(unittest.TestCase):
     def test_removals_off_keeps_deleted(self) -> None:
         desired = merge_membership(["a", "b"], [["b"], ["a", "b"]], removals=False)
         self.assertEqual(desired, ["a", "b"])
+
+    def test_membership_updates_skips_drops_when_adding_only(self) -> None:
+        to_add, to_drop = membership_updates({"a", "b"}, ["a", "c"], removals=False)
+        self.assertEqual(to_add, ["c"])
+        self.assertEqual(to_drop, [])
+
+    def test_membership_updates_drops_when_confirmed(self) -> None:
+        to_add, to_drop = membership_updates({"a", "b"}, ["a", "c"], removals=True)
+        self.assertEqual(to_add, ["c"])
+        self.assertEqual(set(to_drop), {"b"})
 
     def test_track_key_folds_noise(self) -> None:
         self.assertEqual(

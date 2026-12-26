@@ -19,7 +19,7 @@ from app.navidrome import ids as nd_ids
 from app.navidrome import match as nd_match
 from app.navidrome.client import NavidromeClient
 from app.sync import config as sync_config
-from app.sync.merge import merge_membership, playlist_slug, track_key
+from app.sync.merge import membership_updates, merge_membership, playlist_slug, track_key
 
 BACKENDS = ("musicplay", "navidrome", "jellyfin")
 BACKEND_LABELS = {"musicplay": "Music Play", "navidrome": "Navidrome", "jellyfin": "Jellyfin"}
@@ -161,13 +161,19 @@ def _ensure_navidrome_playlist(name: str, target_id: str | None) -> str:
     return created
 
 
-def _ensure_jellyfin_playlist(name: str, target_id: str | None) -> str:
+def _find_jellyfin_playlist(name: str, target_id: str | None) -> str:
+    if target_id:
+        return str(target_id)
     with JellyfinClient() as client:
-        if target_id:
-            return target_id
         existing = client.find_playlist_by_name(name)
-        if existing:
-            return existing["id"]
+        return str(existing["id"]) if existing else ""
+
+
+def _ensure_jellyfin_playlist(name: str, target_id: str | None) -> str:
+    found = _find_jellyfin_playlist(name, target_id)
+    if found:
+        return found
+    with JellyfinClient() as client:
         return client.create_playlist(name)
 
 
@@ -519,27 +525,38 @@ def _load_group_state(group: dict[str, dict], backends: list[str]) -> tuple[dict
     return samples, currents, per
 
 
-def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers, removals: bool) -> dict:
     dest = _ensure_musicplay_playlist(name, playlist_id)
     with session_scope() as session:
         current_ids = repo.playlist_track_ids(session, dest)
         current_tracks = repo.playlist_tracks(session, dest)
     key_by_id = {track["id"]: track_key(track) for track in current_tracks}
-    unknown = [track_id for track_id in current_ids if not key_by_id.get(track_id)]
     have: dict[str, str] = {}
     for track in current_tracks:
         key = track_key(track)
         if key:
             have.setdefault(key, track["id"])
-    ordered = list(unknown)
-    seen = set(unknown)
+    desired_set = set(desired)
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for track_id in current_ids:
+        key = key_by_id.get(track_id)
+        if removals and key and key not in desired_set:
+            continue
+        if track_id in seen:
+            continue
+        ordered.append(track_id)
+        seen.add(track_id)
+    present_keys = {key_by_id.get(track_id) for track_id in ordered if key_by_id.get(track_id)}
     added = missing = 0
     for key in desired:
+        if key in present_keys:
+            continue
         existing = have.get(key)
-        if existing:
-            if existing not in seen:
-                ordered.append(existing)
-                seen.add(existing)
+        if existing and existing not in seen:
+            ordered.append(existing)
+            seen.add(existing)
+            present_keys.add(key)
             continue
         sample = samples.get(key) or {}
         found = matchers.musicplay(sample)
@@ -550,34 +567,34 @@ def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], sam
         _remember_musicplay_track(found, sample)
         ordered.append(found)
         seen.add(found)
+        present_keys.add(key)
         added += 1
-    removed = len([track_id for track_id in current_ids if track_id not in seen])
+    removed = 0 if not removals else len([track_id for track_id in current_ids if track_id not in seen])
     with session_scope() as session:
         repo.replace_playlist_tracks(session, dest, ordered)
     return {"added": added, "removed": removed, "missing": missing, "playlistId": str(dest)}
 
 
-def _apply_navidrome(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+def _apply_navidrome(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers, removals: bool) -> dict:
     dest = _ensure_navidrome_playlist(name, playlist_id)
     _, tracks = _safe_tracks("navidrome", dest)
-    desired_set = set(desired)
-    indexes: list[int] = []
     present: set[str] = set()
     for index, track in enumerate(tracks):
         key = track_key(track)
-        if not key:
-            continue
-        present.add(key)
-        if key not in desired_set:
-            indexes.append(index)
+        if key:
+            present.add(key)
+    to_add, to_drop = membership_updates(present, desired, removals=removals)
+    indexes = [
+        index
+        for index, track in enumerate(tracks)
+        if track_key(track) in set(to_drop)
+    ]
     if indexes:
         navidrome.remove_songs_from_playlist(dest, indexes=sorted(set(indexes), reverse=True))
-        present -= {track_key(tracks[index]) for index in indexes}
+        present -= set(to_drop)
     new_ids: list[str] = []
     missing = 0
-    for key in desired:
-        if key in present:
-            continue
+    for key in to_add:
         found = matchers.navidrome(samples.get(key) or {})
         if found:
             new_ids.append(found)
@@ -589,48 +606,52 @@ def _apply_navidrome(name: str, playlist_id: str | None, desired: list[str], sam
     return {"added": len(new_ids), "removed": len(indexes), "missing": missing, "playlistId": dest}
 
 
-def _apply_jellyfin(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
-    dest = _ensure_jellyfin_playlist(name, playlist_id)
-    _, tracks = _safe_tracks("jellyfin", dest)
-    desired_set = set(desired)
-    drop: list[str] = []
+def _apply_jellyfin(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers, removals: bool) -> dict:
+    dest = _find_jellyfin_playlist(name, playlist_id)
+    tracks: list[dict] = []
+    if dest:
+        _, tracks = _safe_tracks("jellyfin", dest)
     present: set[str] = set()
+    entry_by_key: dict[str, str] = {}
     for track in tracks:
         key = track_key(track)
         if not key:
             continue
         present.add(key)
         entry = str(track.get("playlistItemId") or "")
-        if key not in desired_set and entry:
-            drop.append(entry)
-    if drop:
-        with JellyfinClient() as client:
-            client.remove_items(dest, drop)
-        present -= {track_key(track) for track in tracks if str(track.get("playlistItemId") or "") in set(drop)}
+        if entry:
+            entry_by_key.setdefault(key, entry)
+    to_add, to_drop = membership_updates(present, desired, removals=removals)
     new_ids: list[str] = []
     missing = 0
-    for key in desired:
-        if key in present:
-            continue
+    for key in to_add:
         found = matchers.jellyfin(samples.get(key) or {})
         if found:
             new_ids.append(found)
             present.add(key)
         else:
             missing += 1
+    if not dest:
+        if not new_ids:
+            return {"added": 0, "removed": 0, "missing": missing, "playlistId": ""}
+        dest = _ensure_jellyfin_playlist(name, None)
+    drop = [entry_by_key[key] for key in to_drop if entry_by_key.get(key)]
+    if drop:
+        with JellyfinClient() as client:
+            client.remove_items(dest, drop)
     if new_ids:
         with JellyfinClient() as client:
             client.add_items(dest, new_ids)
     return {"added": len(new_ids), "removed": len(drop), "missing": missing, "playlistId": dest}
 
 
-def _apply_backend(backend: str, name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers) -> dict:
+def _apply_backend(backend: str, name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers, removals: bool) -> dict:
     if backend == "musicplay":
-        return _apply_musicplay(name, playlist_id, desired, samples, matchers)
+        return _apply_musicplay(name, playlist_id, desired, samples, matchers, removals)
     if backend == "navidrome":
-        return _apply_navidrome(name, playlist_id, desired, samples, matchers)
+        return _apply_navidrome(name, playlist_id, desired, samples, matchers, removals)
     if backend == "jellyfin":
-        return _apply_jellyfin(name, playlist_id, desired, samples, matchers)
+        return _apply_jellyfin(name, playlist_id, desired, samples, matchers, removals)
     raise SyncError("Unbekanntes Ziel")
 
 
@@ -643,7 +664,7 @@ def mirror_one(*, name: str, group: dict[str, dict], backends: list[str], matche
     for backend in backends:
         target_id = str((per.get(backend) or {}).get("id") or "") or None
         try:
-            result = _apply_backend(backend, name, target_id, desired, samples, matchers)
+            result = _apply_backend(backend, name, target_id, desired, samples, matchers, removals)
             results.append({"backend": backend, **result})
             added += int(result.get("added") or 0)
             removed += int(result.get("removed") or 0)

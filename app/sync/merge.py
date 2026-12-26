@@ -70,3 +70,13 @@ def merge_membership(
         out.append(key)
         seen.add(key)
     return out
+
+
+def membership_updates(have: set[str], desired: list[str], *, removals: bool) -> tuple[list[str], list[str]]:
+    """Keys to add and, if requested, keys to drop."""
+    have_set = {key for key in have if key}
+    desired_list = [key for key in desired if key]
+    desired_set = set(desired_list)
+    to_add = [key for key in desired_list if key not in have_set]
+    to_drop = [key for key in have_set if key not in desired_set] if removals else []
+    return to_add, to_drop
