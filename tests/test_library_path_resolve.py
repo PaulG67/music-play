@@ -57,6 +57,16 @@ class LibraryPathResolveTests(unittest.TestCase):
             )
             self.assertEqual(found.resolve(), target.resolve())
 
+    def test_wave_file_without_track_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "FAST BOY" / "Wave" / "Wave.mp3"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"x")
+
+            found = resolve_library_rel_path(root, "FAST BOY/Wave/01-01 - Wave.mp3")
+            self.assertEqual(found.resolve(), target.resolve())
+
     def test_fuzzy_filename_without_track_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

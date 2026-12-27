@@ -223,8 +223,59 @@ async def _proxy_remote_audio(url: str, range_header: str | None, *, label: str)
     )
 
 
+_LOCAL_AUDIO_TYPES = {
+    "mp3": "audio/mpeg",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "aac": "audio/aac",
+    "flac": "audio/flac",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+    "wav": "audio/wav",
+    "webm": "audio/webm",
+}
+
+
+def _local_navidrome_file(song_id: str) -> Path | None:
+    """Find the file on the shared music mount, even if Navidrome's path is stale."""
+    from app.navidrome import artwork
+    from app.navidrome.client import NavidromeClient
+
+    raw = nd_ids.unwrap(song_id) or (song_id or "").strip()
+    if not raw:
+        return None
+    track: dict = {"navidromeId": raw, "id": nd_ids.wrap(raw)}
+    try:
+        with NavidromeClient() as client:
+            song = client.get_song(raw)
+        if song:
+            track = {**song, "navidromeId": raw}
+    except Exception as exc:
+        logger.debug("Navidrome-Song {} für lokalen Stream nicht lesbar: {}", raw, exc)
+    try:
+        path = artwork.resolve_audio_path(track)
+    except Exception as exc:
+        logger.debug("Lokaler Pfad für {} nicht auflösbar: {}", raw, exc)
+        return None
+    if path is not None and path.is_file():
+        return path
+    return None
+
+
+def serve_local_audio(path: Path, range_header: str | None) -> Response:
+    suffix = path.suffix.lower().lstrip(".")
+    return serve_cached_file(
+        {"path": path, "content_type": _LOCAL_AUDIO_TYPES.get(suffix, "audio/mpeg")},
+        range_header,
+    )
+
+
 async def stream_navidrome(request: Request, song_id: str) -> Response:
     range_header = request.headers.get("range")
+    local = await run_in_threadpool(_local_navidrome_file, song_id)
+    if local is not None:
+        logger.debug("Spiele {} lokal von {}", song_id, local)
+        return serve_local_audio(local, range_header)
     try:
         url = await run_in_threadpool(navidrome.stream_url, song_id)
     except Exception as exc:
