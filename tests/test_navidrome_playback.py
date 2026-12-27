@@ -9,7 +9,13 @@ from unittest.mock import patch
 
 from app.navidrome import artwork
 from app.navidrome import match as nd_match
-from app.subsonic.media import _looks_like_audio, content_disposition, serve_cached_file
+from app.subsonic.media import (
+    _local_navidrome_file,
+    _looks_like_audio,
+    _merge_navidrome_track,
+    content_disposition,
+    serve_cached_file,
+)
 
 
 class FilenameMatchTests(unittest.TestCase):
@@ -52,6 +58,88 @@ class IndexLookupTests(unittest.TestCase):
         finally:
             with nd_match._index_lock:
                 nd_match._index = previous
+
+
+class NavidromePathTests(unittest.TestCase):
+    def test_empty_song_path_does_not_wipe_index_path(self) -> None:
+        merged = _merge_navidrome_track(
+            {"path": "Elyan/Singles/Rasputin.m4a", "title": "Rasputin"},
+            {"path": "", "title": "Rasputin"},
+            "abc",
+        )
+        self.assertEqual(merged["path"], "Elyan/Singles/Rasputin.m4a")
+
+    def test_stored_navidrome_path_wins_over_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Elyan" / "Singles"
+            folder.mkdir(parents=True)
+            target = folder / "Beat It (Michael Jackson) – Epic Dark Cinematic Orchestral _ Epic Gotham Style C.m4a"
+            target.write_bytes(b"x" * 64)
+            track = {
+                "navidromeId": "beat-it",
+                "title": "Beat It (Michael Jackson) – Epic Dark Cinematic Orchestral | Epic Gotham Style Cover",
+                "artist": "Elyan",
+                "album": "[Unknown Album]",
+                "path": "Elyan/Singles/Beat It (Michael Jackson) – Epic Dark Cinematic Orchestral _ Epic Gotham Style C.m4a",
+            }
+            with (
+                patch.object(artwork, "_music_root", return_value=root),
+                patch.object(artwork.config, "import_root", return_value=root),
+                patch.object(artwork, "NavidromeClient") as client,
+            ):
+                found = artwork.resolve_audio_path(track)
+            self.assertEqual(found, target.resolve())
+            client.assert_not_called()
+
+    def test_sammlung_library_path_is_found(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Sammlung" / "ABBA" / "Ring Ring (1973)"
+            folder.mkdir(parents=True)
+            target = folder / "ABBA - Ring Ring - 03 - Disillusion.flac"
+            target.write_bytes(b"x" * 64)
+            track = {
+                "title": "Disillusion",
+                "artist": "ABBA",
+                "path": "ABBA/Ring Ring (1973)/ABBA - Ring Ring - 03 - Disillusion.flac",
+            }
+            with (
+                patch.object(artwork, "_music_root", return_value=root),
+                patch.object(artwork.config, "import_root", return_value=root),
+            ):
+                found = artwork.resolve_audio_path(track)
+            self.assertEqual(found, target.resolve())
+
+    def test_local_stream_uses_index_path_without_get_song(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Elyan" / "Singles"
+            folder.mkdir(parents=True)
+            target = folder / "Rasputin (Boney M) – Epic Dark Gothic Orchestral _ Epic Dark Gotham Style.m4a"
+            target.write_bytes(b"x" * 64)
+            song = {
+                "id": "6UI1n4hrcWnICMA5gNic0I",
+                "navidromeId": "6UI1n4hrcWnICMA5gNic0I",
+                "title": "Rasputin (Boney M) – Epic Dark Gothic Orchestral | Epic Dark Gotham Style",
+                "artist": "Elyan",
+                "path": "Elyan/Singles/Rasputin (Boney M) – Epic Dark Gothic Orchestral _ Epic Dark Gotham Style.m4a",
+            }
+            with nd_match._index_lock:
+                previous = list(nd_match._index)
+                nd_match._index = [song]
+            try:
+                with (
+                    patch.object(artwork, "_music_root", return_value=root),
+                    patch.object(artwork.config, "import_root", return_value=root),
+                    patch("app.navidrome.client.NavidromeClient") as client,
+                ):
+                    found = _local_navidrome_file("nd:6UI1n4hrcWnICMA5gNic0I")
+                self.assertEqual(found, target.resolve())
+                client.assert_not_called()
+            finally:
+                with nd_match._index_lock:
+                    nd_match._index = previous
 
 
 class StreamTypeTests(unittest.TestCase):

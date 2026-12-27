@@ -41,12 +41,77 @@ def _music_root() -> Path:
     return config.music_dir().resolve()
 
 
+def _library_roots() -> list[Path]:
+    """Music Play and Navidrome may mount more than one library under /music."""
+    root = _music_root()
+    roots = [root]
+    extra = root / "Sammlung"
+    try:
+        if extra.is_dir():
+            resolved = extra.resolve()
+            if resolved != root:
+                roots.append(resolved)
+    except OSError:
+        pass
+    return roots
+
+
 def _inside_library(path: Path) -> bool:
     try:
         path.resolve().relative_to(_music_root())
         return True
     except (ValueError, OSError):
         return False
+
+
+def _stored_paths(track: dict) -> list[str]:
+    values: list[str] = []
+    seen: set[str] = set()
+    for key in ("path", "filePath"):
+        raw = str((track or {}).get(key) or "").strip()
+        if raw and raw not in seen:
+            seen.add(raw)
+            values.append(raw)
+    return values
+
+
+def _fill_navidrome_path(track: dict) -> dict:
+    """Keep the path Navidrome already stored; only re-query when it is missing."""
+    data = dict(track or {})
+    if _stored_paths(data):
+        return data
+    nd_id = str(data.get("navidromeId") or nd_ids.unwrap(data.get("id")) or "")
+    if not nd_id:
+        return data
+    try:
+        with NavidromeClient() as client:
+            song = client.get_song(nd_id)
+    except Exception as exc:
+        logger.debug("Song-Pfad von Navidrome nicht lesbar: {}", exc)
+        return data
+    if not song:
+        return data
+    merged = {**data, **song}
+    if not _stored_paths(merged):
+        path = str(data.get("path") or data.get("filePath") or song.get("filePath") or "").strip()
+        if path:
+            merged["path"] = path
+            merged["filePath"] = path
+    return merged
+
+
+def _existing_audio(path: Path) -> Path | None:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    if not resolved.is_file():
+        return None
+    if resolved.suffix.lower() not in _AUDIO and resolved.suffix:
+        return None
+    if not _inside_library(resolved):
+        logger.warning("Audiodatei außerhalb von {}: {}", _music_root(), resolved)
+    return resolved
 
 
 def _posix(value: Path | str) -> str:
@@ -115,22 +180,8 @@ def resolve_audio_path(track: dict) -> Path | None:
     """Locate the file on disk for a downloaded / Navidrome track."""
     from app.navidrome import importer
 
-    candidates: list[Path] = []
-    for raw in (track.get("path"), track.get("filePath")):
-        if raw:
-            candidates.append(Path(str(raw)))
-
-    nd_id = str(track.get("navidromeId") or nd_ids.unwrap(track.get("id")) or "")
-    if nd_id:
-        try:
-            with NavidromeClient() as client:
-                song = client.get_song(nd_id)
-            if song:
-                for key in ("filePath", "path"):
-                    if song.get(key):
-                        candidates.append(Path(str(song[key])))
-        except Exception as exc:
-            logger.debug("Song-Pfad von Navidrome nicht lesbar: {}", exc)
+    track = _fill_navidrome_path(track)
+    candidates: list[Path] = [Path(raw) for raw in _stored_paths(track)]
 
     video_id = str(track.get("videoId") or track.get("id") or "")
     if video_id and not video_id.startswith("nd:"):
@@ -143,37 +194,32 @@ def resolve_audio_path(track: dict) -> Path | None:
         except Exception:
             pass
 
-    root = _music_root()
+    roots = _library_roots()
     seen: set[str] = set()
     relative_candidates: list[str] = []
     for path in candidates:
         relative = _reported_to_relative(path)
         if relative:
             relative_candidates.append(relative)
-        for option in _mapped_audio_options(path, root):
-            try:
-                resolved = option.resolve()
-            except OSError:
-                continue
-            key = str(resolved)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                relative_candidates.append(
-                    resolved.relative_to(root).as_posix()
-                )
-            except (ValueError, OSError):
-                option_rel = _reported_to_relative(option)
-                if option_rel:
-                    relative_candidates.append(option_rel)
-            audio = resolved.is_file() and (
-                resolved.suffix.lower() in _AUDIO or not resolved.suffix
-            )
-            if audio and (_inside_library(resolved) or resolved.is_file()):
-                if not _inside_library(resolved):
-                    logger.warning("Audiodatei außerhalb von {}: {}", root, resolved)
-                return resolved
+        for root in roots:
+            for option in _mapped_audio_options(path, root):
+                try:
+                    resolved = option.resolve()
+                except OSError:
+                    continue
+                key = str(resolved)
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    relative_candidates.append(resolved.relative_to(root).as_posix())
+                except (ValueError, OSError):
+                    option_rel = _reported_to_relative(option)
+                    if option_rel:
+                        relative_candidates.append(option_rel)
+                found = _existing_audio(resolved)
+                if found is not None:
+                    return found
 
     # Tolerant resolve: case, Unicode, track prefix, fuzzy album/filename
     seen_rel: set[str] = set()
@@ -182,9 +228,10 @@ def resolve_audio_path(track: dict) -> Path | None:
         if key in seen_rel:
             continue
         seen_rel.add(key)
-        found = try_resolve_library_rel_path(root, relative)
-        if found is not None and found.is_file():
-            return found
+        for root in roots:
+            found = try_resolve_library_rel_path(root, relative)
+            if found is not None and found.is_file():
+                return found
 
     return _guess_audio_path(track)
 
@@ -200,23 +247,45 @@ def _filename_key(value: str) -> str:
 def _guess_audio_path(track: dict) -> Path | None:
     from app.navidrome.importer import _safe
 
-    root = _music_root()
-    artist = _safe(track.get("artist"), "")
-    album = _safe(track.get("album"), "")
-    title = _safe(track.get("title"), "")
-    folders = []
-    if artist and album:
-        folders.append(root / artist / album)
-        folders.append(config.import_root() / artist / album)
-    if artist:
-        artist_dir = root / artist
-        if artist_dir.is_dir():
-            folders.extend(sorted(p for p in artist_dir.iterdir() if p.is_dir())[:12])
+    artist_names = []
+    album_names = []
+    for raw, bucket in (
+        (track.get("artist"), artist_names),
+        (track.get("album"), album_names),
+    ):
+        text = str(raw or "").strip()
+        if text and text not in bucket:
+            bucket.append(text)
+        safe = _safe(text, "")
+        if safe and safe not in bucket:
+            bucket.append(safe)
+    title = str(track.get("title") or "").strip()
+    folders: list[Path] = []
+    for root in [*_library_roots(), config.import_root()]:
+        for artist in artist_names:
+            for album in album_names:
+                folders.append(root / artist / album)
+            artist_dir = root / artist
+            if artist_dir.is_dir():
+                folders.append(artist_dir)
+                try:
+                    folders.extend(sorted(p for p in artist_dir.iterdir() if p.is_dir()))
+                except OSError:
+                    pass
     needle = _filename_key(title)
+    seen: set[str] = set()
     for folder in folders:
-        if not folder.is_dir():
+        try:
+            key = str(folder.resolve())
+        except OSError:
+            key = str(folder)
+        if key in seen or not folder.is_dir():
             continue
-        files = [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in _AUDIO]
+        seen.add(key)
+        try:
+            files = [path for path in folder.iterdir() if path.is_file() and path.suffix.lower() in _AUDIO]
+        except OSError:
+            continue
         files.sort(
             key=lambda path: (
                 bool(re.search(r"\(\d+\)$", path.stem)),
@@ -225,7 +294,14 @@ def _guess_audio_path(track: dict) -> Path | None:
             )
         )
         if needle:
-            match = next((path for path in files if needle in _filename_key(path.stem) or _filename_key(path.stem) in needle), None)
+            match = next(
+                (
+                    path
+                    for path in files
+                    if needle in _filename_key(path.stem) or _filename_key(path.stem) in needle
+                ),
+                None,
+            )
             if match and _inside_library(match):
                 return match
         if len(files) == 1 and _inside_library(files[0]):

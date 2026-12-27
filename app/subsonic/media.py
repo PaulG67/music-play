@@ -252,8 +252,24 @@ _LOCAL_AUDIO_TYPES = {
 }
 
 
+def _song_path(track: dict | None) -> str:
+    if not track:
+        return ""
+    return str(track.get("path") or track.get("filePath") or "").strip()
+
+
+def _merge_navidrome_track(base: dict, extra: dict | None, song_id: str) -> dict:
+    merged = {**base, **(extra or {}), "navidromeId": song_id, "id": nd_ids.wrap(song_id)}
+    if not _song_path(merged):
+        path = _song_path(base) or _song_path(extra)
+        if path:
+            merged["path"] = path
+            merged["filePath"] = path
+    return merged
+
+
 def _local_navidrome_file(song_id: str) -> Path | None:
-    """Find the file on the shared music mount, even if Navidrome's path is stale."""
+    """Find the file on the shared music mount from Navidrome's stored path."""
     from app.navidrome import artwork
     from app.navidrome.client import NavidromeClient
 
@@ -262,15 +278,18 @@ def _local_navidrome_file(song_id: str) -> Path | None:
         return None
     track: dict = {"navidromeId": raw, "id": nd_ids.wrap(raw)}
     indexed = nd_match.indexed_by_id(raw)
+    if not indexed or not _song_path(indexed):
+        nd_match.refresh_index()
+        indexed = nd_match.indexed_by_id(raw)
     if indexed:
-        track = {**indexed, "navidromeId": raw, "id": nd_ids.wrap(raw)}
-    try:
-        with NavidromeClient() as client:
-            song = client.get_song(raw)
-        if song:
-            track = {**track, **song, "navidromeId": raw}
-    except Exception as exc:
-        logger.debug("Navidrome-Song {} für lokalen Stream nicht lesbar: {}", raw, exc)
+        track = _merge_navidrome_track(track, indexed, raw)
+    if not _song_path(track):
+        try:
+            with NavidromeClient() as client:
+                song = client.get_song(raw)
+            track = _merge_navidrome_track(track, song, raw)
+        except Exception as exc:
+            logger.debug("Navidrome-Song {} für lokalen Stream nicht lesbar: {}", raw, exc)
     try:
         path = artwork.resolve_audio_path(track)
     except Exception as exc:
