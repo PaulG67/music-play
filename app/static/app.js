@@ -5015,13 +5015,13 @@
     });
     const saveAlbum = element("button", {
       type: "button",
-      class: "action primary",
-      text: data.fileFound ? "In Datei + Navidrome speichern" : "Speichern nicht möglich",
+      class: "action secondary",
+      text: data.fileFound ? "Für das ganze Album" : "Speichern nicht möglich",
       disabled: data.fileFound ? null : true,
     });
     const saveFile = element("button", {
       type: "button",
-      class: "action secondary",
+      class: "action primary",
       text: "Nur diese Datei",
       disabled: data.fileFound ? null : true,
     });
@@ -5029,10 +5029,11 @@
       applying = busy;
       saveAlbum.disabled = busy || !data.fileFound;
       saveFile.disabled = busy || !data.fileFound;
+      saveFile.textContent = busy ? "Speichert …" : "Nur diese Datei";
       saveAlbum.textContent = busy
         ? "Speichert …"
         : data.fileFound
-          ? "In Datei + Navidrome speichern"
+          ? "Für das ganze Album"
           : "Speichern nicht möglich";
     };
     const apply = async (album) => {
@@ -5051,7 +5052,7 @@
           method: "POST",
           body: {
             url: chosen.url,
-            album: !!album,
+            albumWide: !!album,
             videoId: String(track.id || "").startsWith("nd:") ? "" : track.id,
             title: data.title || track.title,
             artist: data.artist || track.artist,
@@ -5119,7 +5120,7 @@
           : "Cover gefunden, aber die Audiodatei auf dem NAS fehlt. Unraid-Musik-Pfad prüfen.",
       }),
       grid,
-      element("div", { class: "sheet-footer" }, [saveAlbum, saveFile]),
+      element("div", { class: "sheet-footer" }, [saveFile, saveAlbum]),
     ]);
   }
 

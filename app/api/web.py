@@ -1159,13 +1159,16 @@ async def embed_cover(request: Request, payload: dict = Body(...)):
         "videoId": payload.get("videoId") or payload.get("id") or "",
         "title": payload.get("title") or "",
         "artist": payload.get("artist") or "",
-        "album": payload.get("album") or "",
+        "album": payload.get("album") if isinstance(payload.get("album"), str) else "",
         "navidromeId": payload.get("navidromeId") or "",
         "path": payload.get("path") or "",
     }
+    album_wide = payload.get("albumWide")
+    if album_wide is None:
+        album_wide = payload.get("album") is True
     try:
         result = await run_in_threadpool(
-            lambda: nd_artwork.embed_cover(track, url, album=bool(payload.get("album")))
+            lambda: nd_artwork.embed_cover(track, url, album=bool(album_wide))
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
