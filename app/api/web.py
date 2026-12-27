@@ -1382,8 +1382,6 @@ async def save_usenet(request: Request, payload: dict = Body(...)):
             "sabnzbd_url": sab_url,
             "sabnzbd_api_key": sab_key,
             "sabnzbd_category": payload.get("sabnzbdCategory"),
-            "download_dir": payload.get("downloadDir"),
-            "sab_complete_dir": payload.get("sabCompleteDir"),
         }
     )
     return (await run_in_threadpool(usenet_status.status)) | {"ok": True}

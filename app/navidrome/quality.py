@@ -549,7 +549,6 @@ def _usenet_quality_options(track: dict) -> list[dict]:
 
 
 def replace_via_usenet(navidrome_id: str, candidate: dict, progress=None) -> dict:
-    from app.navidrome.importer import install_file
     from app.usenet import download as usenet_download
 
     data = _hub_candidate(candidate or {})
@@ -563,20 +562,8 @@ def replace_via_usenet(navidrome_id: str, candidate: dict, progress=None) -> dic
         if callable(progress):
             progress(text)
 
-    note("Starte Usenet-Download …")
-    produced = usenet_download.download_track(data, song, progress=note)
-    try:
-        return install_file(
-            navidrome_id,
-            produced,
-            wanted_bitrate=int(data.get("bitrate") or 0),
-            prefer_source_container=True,
-        )
-    finally:
-        try:
-            produced.unlink(missing_ok=True)
-        except OSError:
-            pass
+    note("Übergebe Usenet-Treffer an SABnzbd …")
+    return usenet_download.grab_release(data, {**song, "navidromeId": navidrome_id}, progress=note)
 
 
 def _mediasync_options(track: dict) -> list[dict]:

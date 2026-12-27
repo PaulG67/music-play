@@ -9,7 +9,7 @@ from pydantic import BaseModel
 load_dotenv()
 
 APP_NAME = "Music Play"
-APP_VERSION = "1.10.50"
+APP_VERSION = "1.10.51"
 SUBSONIC_API_VERSION = "1.16.1"
 
 CONFIG_DIR = Path(os.getenv("CONFIG_DIR", "/config"))
@@ -122,8 +122,6 @@ class Settings(BaseModel):
     sabnzbd_url: str = os.getenv("SABNZBD_URL", "").rstrip("/")
     sabnzbd_api_key: str = _env("SABNZBD_API_KEY", "")
     sabnzbd_category: str = _env("SABNZBD_CATEGORY", "")
-    usenet_download_dir: str = _env("USENET_DOWNLOAD_DIR", "/downloads")
-    sabnzbd_complete_dir: str = _env("SABNZBD_COMPLETE_DIR", "/downloads")
     jellyfin_url: str = os.getenv("JELLYFIN_URL", "").rstrip("/")
     jellyfin_api_key: str = _env("JELLYFIN_API_KEY", "")
     jellyfin_user_id: str = _env("JELLYFIN_USER_ID", "")

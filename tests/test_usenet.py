@@ -1,11 +1,9 @@
-"""Newznab music parsing, NZB helpers and Usenet file picking."""
+"""Newznab music parsing, NZB helpers and SABnzbd handoff."""
 
 from __future__ import annotations
 
-import tempfile
 import unittest
 import xml.etree.ElementTree as ET
-from pathlib import Path
 from unittest.mock import patch
 
 from app.usenet import download as usenet_download
@@ -61,27 +59,31 @@ class UsenetParseTests(unittest.TestCase):
         self.assertTrue(newznab.music_item_matches_track(item, "Aerodynamic", "Discovery"))
 
 
-class UsenetPickTests(unittest.TestCase):
-    def test_pick_matching_track_from_album_folder(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            (folder / "01 - One More Time.flac").write_bytes(b"fLaC" + b"\x00" * 32)
-            wanted = folder / "03 - Aerodynamic.flac"
-            wanted.write_bytes(b"fLaC" + b"\x00" * 32)
-            picked = usenet_download.pick_audio_file(
-                folder, {"title": "Aerodynamic", "artist": "Daft Punk"}
-            )
-            self.assertEqual(picked.name, wanted.name)
-
-    def test_resolve_storage_maps_sab_complete_dir(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            album = root / "Daft Punk - Discovery"
-            album.mkdir()
-            (album / "track.flac").write_bytes(b"x")
-            with patch("app.usenet.download.usenet_config.load", return_value={
-                "download_dir": str(root),
-                "sab_complete_dir": "/data/complete",
-            }):
-                found = usenet_download.resolve_storage_path("/data/complete/Daft Punk - Discovery")
-            self.assertEqual(found, album.resolve())
+class UsenetGrabTests(unittest.TestCase):
+    def test_grab_release_hands_nzb_to_sab_with_category(self) -> None:
+        candidate = {
+            "nzbUrl": "https://indexer.test/nzb?id=1",
+            "release": "Daft Punk - Aerodynamic SINGLE FLAC",
+            "title": "Aerodynamic",
+        }
+        song = {"title": "Aerodynamic", "artist": "Daft Punk", "bitrate": 128, "navidromeId": "abc"}
+        with (
+            patch("app.usenet.download.usenet_config.configured", return_value=True),
+            patch(
+                "app.usenet.download.usenet_config.load",
+                return_value={
+                    "indexer_api_key": "idx",
+                    "sabnzbd_url": "http://sab.test",
+                    "sabnzbd_api_key": "sab",
+                    "sabnzbd_category": "music",
+                },
+            ),
+            patch("app.usenet.download.newznab.download_nzb", return_value=(b"<nzb/>", "a.nzb")),
+            patch("app.usenet.download.sabnzbd.add_nzb", return_value={"nzo_ids": ["nzo-1"]}) as add_nzb,
+        ):
+            result = usenet_download.grab_release(candidate, song)
+        add_nzb.assert_called_once()
+        self.assertEqual(add_nzb.call_args.kwargs.get("category") or add_nzb.call_args[0][4], "music")
+        self.assertTrue(result["handedOff"])
+        self.assertEqual(result["nzoId"], "nzo-1")
+        self.assertEqual(result["category"], "music")

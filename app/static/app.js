@@ -2604,9 +2604,9 @@
       "Usenet · SABnzbd",
       usenet.configured
         ? usenet.reachable
-          ? "Indexer und SABnzbd sind verbunden. Unter Bessere Qualität erscheinen Usenet-Treffer."
+          ? "Indexer und SABnzbd sind verbunden. Unter Bessere Qualität geht das NZB mit der gewählten Kategorie an SABnzbd."
           : "Gespeichert, aber Indexer oder SABnzbd antwortet nicht. URLs und API-Keys prüfen."
-        : "Für bessere Qualität per Usenet: Newznab-Indexer und SABnzbd eintragen. Den Complete-Ordner von SABnzbd zusätzlich nach /downloads einhängen.",
+        : "Für bessere Qualität per Usenet: Newznab-Indexer, SABnzbd und die Kategorie eintragen. SABnzbd lädt damit, eine andere App importiert danach in Navidrome.",
       ICONS.hub,
       [
         element("div", { class: "settings-form" }, [
@@ -2633,29 +2633,16 @@
             autocomplete: "new-password",
           }),
           cats.length
-            ? labeledSelect("sab-cat", "SABnzbd-Kategorie", categoryChoices, usenet.sabnzbdCategory || cats[0] || "")
+            ? labeledSelect("sab-cat", "SABnzbd-Kategorie", categoryChoices, usenet.sabnzbdCategory || cats[0] || "", {
+                hint: "SABnzbd lädt mit dieser Kategorie. Den Import in die Navidrome-Bibliothek übernimmt die andere App.",
+              })
             : labeledInput("sab-cat", "SABnzbd-Kategorie", {
                 type: "text",
                 value: usenet.sabnzbdCategory || "",
                 placeholder: "music",
                 autocomplete: "off",
+                hint: "SABnzbd lädt mit dieser Kategorie. Den Import in die Navidrome-Bibliothek übernimmt die andere App.",
               }),
-          labeledInput("usenet-dir", "Download-Ordner in Music Play", {
-            type: "text",
-            value: usenet.downloadDir || "/downloads",
-            placeholder: "/downloads",
-            autocomplete: "off",
-            hint: usenet.downloadDirExists
-              ? "Dieser Ordner ist im Container sichtbar."
-              : "Ordner fehlt. In Unraid denselben Complete-Share wie SABnzbd nach /downloads einhängen.",
-          }),
-          labeledInput("sab-complete", "SABnzbd-Complete-Pfad", {
-            type: "text",
-            value: usenet.sabCompleteDir || "/downloads",
-            placeholder: "/downloads",
-            autocomplete: "off",
-            hint: "Pfad, wie SABnzbd den fertigen Ordner selbst sieht, oft /downloads oder /data/complete.",
-          }),
           usenet.indexerError
             ? element("p", { class: "muted", text: `Indexer: ${usenet.indexerError}` })
             : null,
@@ -2676,8 +2663,6 @@
                       sabnzbdUrl: $("sab-url").value.trim(),
                       sabnzbdApiKey: $("sab-key").value,
                       sabnzbdCategory: $("sab-cat").value.trim(),
-                      downloadDir: $("usenet-dir").value.trim(),
-                      sabCompleteDir: $("sab-complete").value.trim(),
                     },
                   });
                   toast(data.reachable ? "Usenet und SABnzbd verbunden" : "Gespeichert");
@@ -3916,11 +3901,8 @@
     }
     try {
       const jobs = await waitForJobs([job], null, {
-        timeoutMs: (option && option.source === "usenet" ? 30 : 16) * 60 * 1000,
-        timeoutMessage:
-          option && option.source === "usenet"
-            ? "Usenet-Download dauert zu lange. In SABnzbd prüfen, ob der Auftrag noch läuft."
-            : "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
+        timeoutMs: 16 * 60 * 1000,
+        timeoutMessage: "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
         onStatus: (current) => {
           const msg = current.message || (current.status === "running" ? "Download läuft …" : "Warte …");
           setJobBanner(`${title}: ${msg}`);
@@ -3929,6 +3911,16 @@
       const done = jobs[0] || {};
       if (done.status === "error") throw new Error(done.error || done.message || "Ersetzen fehlgeschlagen");
       if (done.status !== "done") throw new Error("Download ohne Ergebnis beendet");
+      if (done.handedOff || (option && option.source === "usenet")) {
+        setJobBanner("An SABnzbd übergeben", "done");
+        toast("NZB an SABnzbd übergeben", 6000);
+        showNotice(
+          "An SABnzbd übergeben",
+          `„${title}“ liegt in der SABnzbd-Warteschlange. Der Import in die Navidrome-Bibliothek läuft danach über die andere App.`
+        );
+        setTimeout(() => setJobBanner(""), 6000);
+        return;
+      }
       const shown = Number(done.bitrate) || 0;
       if (track && shown) applyTrackBitrate(track, shown);
       if (typeof refreshOfflineBadges === "function") refreshOfflineBadges();
@@ -4950,7 +4942,12 @@
         if (!confirmed) return;
       }
       closeSheet();
-      toast(`Download gestartet · ${formatQualityLabel(option)}`, 5000);
+      toast(
+        option.source === "usenet"
+          ? `Übergebe an SABnzbd · ${formatQualityLabel(option)}`
+          : `Download gestartet · ${formatQualityLabel(option)}`,
+        5000
+      );
       try {
         const result = await api("/api/navidrome/quality/replace", {
           method: "POST",
@@ -4980,7 +4977,7 @@
       element("p", {
         class: "muted",
         text: ndId
-          ? "YouTube-Audio und, falls unter Konfig eingerichtet, Usenet über SABnzbd. 128 kbit/s AAC steht immer zur Auswahl. Schlechtere Dateien ersetzen die Bibliothek nicht."
+          ? "YouTube-Audio ersetzt den Titel direkt. Usenet geht an SABnzbd, den Import macht danach die andere App. 128 kbit/s AAC steht immer zur Auswahl."
           : "Zum Ersetzen den Titel zuerst nach Navidrome legen.",
       }),
       ...options.map((option) => {

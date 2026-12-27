@@ -294,6 +294,7 @@ def job_snapshot(job: dict) -> dict:
         "title": job.get("title") or "",
         "bitrate": job.get("bitrate") or 0,
         "message": job.get("message") or "",
+        "handedOff": bool(job.get("handedOff")),
     }
 
 
@@ -810,13 +811,14 @@ def _run_replace(
             return
 
         if source == "usenet" and candidate:
-            progress("Lade bessere Qualität aus dem Usenet …")
+            progress("Übergebe NZB an SABnzbd …")
             result = nd_quality.replace_via_usenet(navidrome_id, candidate, progress=progress)
             with _jobs_lock:
                 _jobs[job_id]["status"] = "done"
-                _jobs[job_id]["navidromeId"] = result.get("navidromeId")
+                _jobs[job_id]["navidromeId"] = result.get("navidromeId") or navidrome_id
                 _jobs[job_id]["bitrate"] = int(result.get("bitrate") or 0)
-                _jobs[job_id]["message"] = "Fertig"
+                _jobs[job_id]["handedOff"] = True
+                _jobs[job_id]["message"] = "An SABnzbd übergeben"
                 _jobs[job_id]["title"] = result.get("title") or _jobs[job_id].get("title") or ""
             return
 

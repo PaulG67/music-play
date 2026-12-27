@@ -11,8 +11,6 @@ services:
       - ./logs:/logs
       # Denselben Musik-Share wie Navidrome einhängen, sonst bleiben Downloads nur im Cache.
       - /mnt/user/music:/music
-      # Denselben Complete-Ordner wie SABnzbd einhängen, sonst kann der Usenet-Qualitätstausch die Datei nicht lesen.
-      - /mnt/user/downloads:/downloads
     environment:
       PORT: "5080"
       SUBSONIC_USER: musicplay
