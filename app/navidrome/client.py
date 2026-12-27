@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
+import time
 from urllib.parse import urlencode
 
 import httpx
@@ -17,6 +19,9 @@ from app.navidrome import config, ids as nd_ids
 
 CLIENT_NAME = "MusicPlay"
 API_VERSION = "1.16.1"
+_NATIVE_LOCK = threading.Lock()
+_NATIVE_TOKENS: dict[str, str] = {}
+_NATIVE_BLOCK_UNTIL: dict[str, float] = {}
 
 
 class NavidromeError(RuntimeError):
@@ -524,6 +529,15 @@ class NavidromeClient:
     def login_native(self) -> str | None:
         if self._jwt:
             return self._jwt
+        cache_key = f"{self.base}|{self.username}"
+        with _NATIVE_LOCK:
+            cached = _NATIVE_TOKENS.get(cache_key)
+            if cached:
+                self._jwt = cached
+                return cached
+            blocked_until = _NATIVE_BLOCK_UNTIL.get(cache_key, 0.0)
+        if time.time() < blocked_until:
+            return None
         try:
             response = self._http.post(
                 f"{self.base}/auth/login",
@@ -531,6 +545,14 @@ class NavidromeClient:
                 headers={"Content-Type": "application/json"},
                 timeout=8.0,
             )
+            if response.status_code == 429:
+                with _NATIVE_LOCK:
+                    _NATIVE_BLOCK_UNTIL[cache_key] = time.time() + 20
+                    cached = _NATIVE_TOKENS.get(cache_key)
+                logger.warning("Navidrome-Login fehlgeschlagen: 429 Too Many Requests")
+                if cached:
+                    self._jwt = cached
+                return cached
             response.raise_for_status()
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -539,6 +561,9 @@ class NavidromeClient:
         token = payload.get("token") or (payload.get("data") or {}).get("token")
         if token:
             self._jwt = token
+            with _NATIVE_LOCK:
+                _NATIVE_TOKENS[cache_key] = token
+                _NATIVE_BLOCK_UNTIL.pop(cache_key, None)
         else:
             logger.warning("Navidrome-Login ohne Token: {}", list(payload)[:8])
         return self._jwt

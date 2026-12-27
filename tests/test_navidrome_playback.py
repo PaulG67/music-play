@@ -1,0 +1,66 @@
+"""Local Navidrome playback helpers for sanitized filenames and index ids."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from app.navidrome import artwork
+from app.navidrome import match as nd_match
+from app.subsonic.media import _looks_like_audio
+
+
+class FilenameMatchTests(unittest.TestCase):
+    def test_pipe_in_title_matches_underscore_filename(self) -> None:
+        title = "Rasputin (Boney M) – Epic Dark Gothic Orchestral | Epic Dark Gotham Style"
+        stem = "Rasputin (Boney M) – Epic Dark Gothic Orchestral _ Epic Dark Gotham Style"
+        self.assertEqual(artwork._filename_key(title), artwork._filename_key(stem))
+
+    def test_guess_finds_sanitized_single(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "Elyan" / "Singles"
+            folder.mkdir(parents=True)
+            target = folder / "Rasputin (Boney M) – Epic Dark Gothic Orchestral _ Epic Dark Gotham Style.m4a"
+            target.write_bytes(b"x" * 64)
+            with (
+                patch.object(artwork, "_music_root", return_value=root),
+                patch.object(artwork.config, "import_root", return_value=root),
+            ):
+                found = artwork._guess_audio_path(
+                    {
+                        "artist": "Elyan",
+                        "album": "[Unknown Album]",
+                        "title": "Rasputin (Boney M) – Epic Dark Gothic Orchestral | Epic Dark Gotham Style",
+                    }
+                )
+            self.assertEqual(found, target)
+
+
+class IndexLookupTests(unittest.TestCase):
+    def test_indexed_by_id_accepts_native_song_id(self) -> None:
+        song = {"id": "6UI1n4hrcWnICMA5gNic0I", "title": "Rasputin", "path": "Elyan/Singles/x.m4a", "bitRate": 128}
+        with nd_match._index_lock:
+            previous = list(nd_match._index)
+            nd_match._index = [song]
+        try:
+            found = nd_match.indexed_by_id("6UI1n4hrcWnICMA5gNic0I")
+            self.assertIsNotNone(found)
+            self.assertEqual(found["path"], "Elyan/Singles/x.m4a")
+        finally:
+            with nd_match._index_lock:
+                nd_match._index = previous
+
+
+class StreamTypeTests(unittest.TestCase):
+    def test_mp4_containers_are_treated_as_audio(self) -> None:
+        self.assertTrue(_looks_like_audio("audio/mp4"))
+        self.assertTrue(_looks_like_audio("video/mp4"))
+        self.assertTrue(_looks_like_audio("application/mp4"))
+        self.assertFalse(_looks_like_audio("application/json"))
+
+
+if __name__ == "__main__":
+    unittest.main()

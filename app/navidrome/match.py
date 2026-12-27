@@ -107,12 +107,22 @@ def refresh_index(force: bool = False) -> int:
             return len(_index)
 
         by_key: dict[str, list[dict]] = {}
+        normalized: list[dict] = []
         for song in songs:
-            key = _key(song.get("title") or "", song.get("artist") or "")
-            by_key.setdefault(key, []).append(song)
-            folded_title = fold(song.get("title") or "")
+            item = dict(song)
+            raw_id = str(item.get("navidromeId") or item.get("id") or "")
+            if raw_id.startswith("nd:"):
+                raw_id = raw_id[3:]
+            item["navidromeId"] = raw_id
+            if item.get("bitRate") and not item.get("bitrate"):
+                item["bitrate"] = item.get("bitRate")
+            normalized.append(item)
+            key = _key(item.get("title") or "", item.get("artist") or "")
+            by_key.setdefault(key, []).append(item)
+            folded_title = fold(item.get("title") or "")
             if folded_title:
-                by_key.setdefault(folded_title, []).append(song)
+                by_key.setdefault(folded_title, []).append(item)
+        songs = normalized
         _index = songs
         _index_by_key = by_key
         _index_at = time.monotonic()
@@ -138,7 +148,10 @@ def indexed_by_id(navidrome_id: str) -> dict | None:
         return None
     with _index_lock:
         for song in _index:
-            if str(song.get("navidromeId") or "") == needle:
+            raw_id = str(song.get("navidromeId") or song.get("id") or "")
+            if raw_id.startswith("nd:"):
+                raw_id = raw_id[3:]
+            if raw_id == needle:
                 return song
     return None
 
@@ -257,7 +270,7 @@ def _attach_library_fields(item: dict, found: dict | None) -> None:
         for key in ("bitrate", "path"):
             if indexed.get(key) and not ref.get(key):
                 ref[key] = indexed[key]
-    bitrate = ref.get("bitrate")
+    bitrate = ref.get("bitrate") or ref.get("bitRate")
     if bitrate and not item.get("bitrate"):
         item["bitrate"] = bitrate
     if ref.get("path") and not item.get("path"):

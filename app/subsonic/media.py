@@ -187,7 +187,14 @@ def _looks_like_audio(content_type: str | None) -> bool:
         return True
     if ctype.startswith("audio/"):
         return True
-    return ctype in {"application/octet-stream", "binary/octet-stream", "application/ogg"}
+    return ctype in {
+        "application/octet-stream",
+        "binary/octet-stream",
+        "application/ogg",
+        "application/mp4",
+        "video/mp4",
+        "audio/x-m4a",
+    }
 
 
 async def _proxy_remote_audio(url: str, range_header: str | None, *, label: str) -> Response:
@@ -245,11 +252,14 @@ def _local_navidrome_file(song_id: str) -> Path | None:
     if not raw:
         return None
     track: dict = {"navidromeId": raw, "id": nd_ids.wrap(raw)}
+    indexed = nd_match.indexed_by_id(raw)
+    if indexed:
+        track = {**indexed, "navidromeId": raw, "id": nd_ids.wrap(raw)}
     try:
         with NavidromeClient() as client:
             song = client.get_song(raw)
         if song:
-            track = {**song, "navidromeId": raw}
+            track = {**track, **song, "navidromeId": raw}
     except Exception as exc:
         logger.debug("Navidrome-Song {} für lokalen Stream nicht lesbar: {}", raw, exc)
     try:

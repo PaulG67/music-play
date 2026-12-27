@@ -33,8 +33,11 @@ class CoverDisplayTests(unittest.TestCase):
         self.assertEqual(artwork.local_cover_bytes("nd:song-1"), JPEG)
 
     def test_cover_lookup_strips_navidrome_hash(self) -> None:
-        self.assertEqual(artwork._cover_lookup_ids("mf-abc_deadbeef"), ["mf-abc_deadbeef", "mf-abc"])
-        self.assertEqual(artwork._cover_lookup_ids("nd:al-99"), ["al-99"])
+        self.assertEqual(
+            artwork._cover_lookup_ids("mf-abc_deadbeef"),
+            ["mf-abc_deadbeef", "mf-abc", "abc_deadbeef", "abc"],
+        )
+        self.assertEqual(artwork._cover_lookup_ids("nd:al-99"), ["al-99", "99"])
 
     def test_cover_media_type(self) -> None:
         self.assertEqual(artwork.cover_media_type(JPEG), "image/jpeg")

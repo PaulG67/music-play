@@ -189,6 +189,14 @@ def resolve_audio_path(track: dict) -> Path | None:
     return _guess_audio_path(track)
 
 
+def _filename_key(value: str) -> str:
+    text = unicodedata.normalize("NFKD", value or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    text = text.replace("|", " ").replace("_", " ")
+    text = re.sub(r"[^\w\s]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _guess_audio_path(track: dict) -> Path | None:
     from app.navidrome.importer import _safe
 
@@ -204,7 +212,7 @@ def _guess_audio_path(track: dict) -> Path | None:
         artist_dir = root / artist
         if artist_dir.is_dir():
             folders.extend(sorted(p for p in artist_dir.iterdir() if p.is_dir())[:12])
-    needle = title.casefold()
+    needle = _filename_key(title)
     for folder in folders:
         if not folder.is_dir():
             continue
@@ -217,7 +225,7 @@ def _guess_audio_path(track: dict) -> Path | None:
             )
         )
         if needle:
-            match = next((path for path in files if needle in path.stem.casefold()), None)
+            match = next((path for path in files if needle in _filename_key(path.stem) or _filename_key(path.stem) in needle), None)
             if match and _inside_library(match):
                 return match
         if len(files) == 1 and _inside_library(files[0]):
@@ -862,6 +870,14 @@ def _cover_lookup_ids(cover_id: str) -> list[str]:
         base, suffix = cid.rsplit("_", 1)
         if base and suffix and all(char in "0123456789abcdefABCDEF" for char in suffix):
             ids.append(base)
+    extra: list[str] = []
+    for item in ids:
+        for prefix in ("mf-", "al-", "ar-", "pl-"):
+            if item.startswith(prefix) and item[len(prefix) :]:
+                extra.append(item[len(prefix) :])
+    for item in extra:
+        if item not in ids:
+            ids.append(item)
     return ids
 
 

@@ -68,7 +68,9 @@
         element.addEventListener("play", () => position === this.active && this.emit("state", true));
         element.addEventListener("pause", () => position === this.active && this.emit("state", false));
         element.addEventListener("error", () => {
-          if (position === this.active && element.src) this.emit("error", "Titel konnte nicht geladen werden");
+          if (position !== this.active || !element.src) return;
+          if (element.error && element.error.code === 1) return;
+          this.emit("error", "Titel konnte nicht geladen werden");
         });
       });
 
