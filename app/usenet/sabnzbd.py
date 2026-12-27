@@ -1,8 +1,9 @@
-"""SABnzbd client: ping, categories and NZB handoff."""
+"""SABnzbd client: ping, categories, NZB handoff, queue and history."""
 
 from __future__ import annotations
 
-from typing import Any
+import time
+from typing import Any, Callable
 
 import httpx
 
@@ -87,6 +88,64 @@ def add_nzb(
     if not ids:
         raise SabnzbdError("SABnzbd hat keine Auftragsnummer zurückgegeben")
     return data
+
+
+def queue_slot(base_url: str, api_key: str, nzo_id: str) -> dict[str, Any] | None:
+    data = _get_json(base_url, api_key, {"mode": "queue"})
+    for slot in (data.get("queue") or {}).get("slots") or []:
+        if str(slot.get("nzo_id") or "") == nzo_id:
+            return slot
+    return None
+
+
+def history_slot(base_url: str, api_key: str, nzo_id: str) -> dict[str, Any] | None:
+    data = _get_json(base_url, api_key, {"mode": "history", "nzo_ids": nzo_id, "limit": "20"})
+    slots = (data.get("history") or {}).get("slots") or []
+    for slot in slots:
+        if str(slot.get("nzo_id") or "") == nzo_id:
+            return slot
+    return None
+
+
+def wait_for_completion(
+    base_url: str,
+    api_key: str,
+    nzo_id: str,
+    *,
+    timeout: float = 1500.0,
+    poll: float = 4.0,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        slot = history_slot(base_url, api_key, nzo_id)
+        if slot is not None:
+            status = str(slot.get("status") or "").casefold()
+            if status == "completed":
+                if callable(progress):
+                    progress("Download in SABnzbd abgeschlossen")
+                return slot
+            if status == "failed":
+                raise SabnzbdError(
+                    "SABnzbd-Download fehlgeschlagen: "
+                    + str(slot.get("fail_message") or "unbekannter Fehler")
+                )
+        queued = queue_slot(base_url, api_key, nzo_id)
+        if callable(progress):
+            if queued:
+                percent = str(queued.get("percentage") or "").strip()
+                state = str(queued.get("status") or "").strip()
+                name = queued.get("filename") or queued.get("name") or "Usenet"
+                bits = [f"SABnzbd lädt {name}"]
+                if percent:
+                    bits.append(f"{percent}%")
+                elif state:
+                    bits.append(state)
+                progress(" · ".join(bits))
+            else:
+                progress("Warte auf SABnzbd …")
+        time.sleep(poll)
+    raise SabnzbdError("SABnzbd braucht zu lange für den Download")
 
 
 def _get_json(base_url: str, api_key: str, params: dict[str, str]) -> dict[str, Any]:

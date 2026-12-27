@@ -80,10 +80,24 @@ class UsenetGrabTests(unittest.TestCase):
             ),
             patch("app.usenet.download.newznab.download_nzb", return_value=(b"<nzb/>", "a.nzb")),
             patch("app.usenet.download.sabnzbd.add_nzb", return_value={"nzo_ids": ["nzo-1"]}) as add_nzb,
+            patch("app.usenet.download.sabnzbd.wait_for_completion", return_value={"status": "Completed"}) as wait_sab,
+            patch(
+                "app.usenet.download.wait_for_library_upgrade",
+                return_value={"title": "Aerodynamic", "bitrate": 1411, "suffix": "flac", "path": "/music/a.flac"},
+            ) as wait_lib,
         ):
             result = usenet_download.grab_release(candidate, song)
         add_nzb.assert_called_once()
+        wait_sab.assert_called_once()
+        wait_lib.assert_called_once()
         self.assertEqual(add_nzb.call_args.kwargs.get("category") or add_nzb.call_args[0][4], "music")
-        self.assertTrue(result["handedOff"])
+        self.assertTrue(result["replaced"])
         self.assertEqual(result["nzoId"], "nzo-1")
+        self.assertEqual(result["bitrate"], 1411)
         self.assertEqual(result["category"], "music")
+
+    def test_library_upgraded_when_bitrate_rises(self) -> None:
+        before = {"bitrate": 128, "fileBitrate": 128, "suffix": "mp3", "path": "/music/a.mp3", "size": 100, "mtime": 1}
+        after = {"bitrate": 1411, "fileBitrate": 980, "suffix": "flac", "path": "/music/a.flac", "size": 800, "mtime": 9}
+        self.assertTrue(usenet_download.library_upgraded(before, after))
+        self.assertFalse(usenet_download.library_upgraded(before, before))

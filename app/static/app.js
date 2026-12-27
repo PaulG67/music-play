@@ -3901,8 +3901,11 @@
     }
     try {
       const jobs = await waitForJobs([job], null, {
-        timeoutMs: 16 * 60 * 1000,
-        timeoutMessage: "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
+        timeoutMs: (option && option.source === "usenet" ? 40 : 16) * 60 * 1000,
+        timeoutMessage:
+          option && option.source === "usenet"
+            ? "Usenet-Auftrag dauert zu lange. In SABnzbd und Navidrome prüfen, ob Download und Import fertig sind."
+            : "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
         onStatus: (current) => {
           const msg = current.message || (current.status === "running" ? "Download läuft …" : "Warte …");
           setJobBanner(`${title}: ${msg}`);
@@ -3911,16 +3914,6 @@
       const done = jobs[0] || {};
       if (done.status === "error") throw new Error(done.error || done.message || "Ersetzen fehlgeschlagen");
       if (done.status !== "done") throw new Error("Download ohne Ergebnis beendet");
-      if (done.handedOff || (option && option.source === "usenet")) {
-        setJobBanner("An SABnzbd übergeben", "done");
-        toast("NZB an SABnzbd übergeben", 6000);
-        showNotice(
-          "An SABnzbd übergeben",
-          `„${title}“ liegt in der SABnzbd-Warteschlange. Der Import in die Navidrome-Bibliothek läuft danach über die andere App.`
-        );
-        setTimeout(() => setJobBanner(""), 6000);
-        return;
-      }
       const shown = Number(done.bitrate) || 0;
       if (track && shown) applyTrackBitrate(track, shown);
       if (typeof refreshOfflineBadges === "function") refreshOfflineBadges();
@@ -4977,7 +4970,7 @@
       element("p", {
         class: "muted",
         text: ndId
-          ? "YouTube-Audio ersetzt den Titel direkt. Usenet geht an SABnzbd, den Import macht danach die andere App. 128 kbit/s AAC steht immer zur Auswahl."
+          ? "YouTube-Audio ersetzt den Titel direkt. Usenet geht an SABnzbd; danach prüft Music Play Download und neue Qualität in Navidrome. 128 kbit/s AAC steht immer zur Auswahl."
           : "Zum Ersetzen den Titel zuerst nach Navidrome legen.",
       }),
       ...options.map((option) => {

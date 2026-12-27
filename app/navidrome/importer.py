@@ -295,6 +295,7 @@ def job_snapshot(job: dict) -> dict:
         "bitrate": job.get("bitrate") or 0,
         "message": job.get("message") or "",
         "handedOff": bool(job.get("handedOff")),
+        "replaced": bool(job.get("replaced")),
     }
 
 
@@ -817,8 +818,9 @@ def _run_replace(
                 _jobs[job_id]["status"] = "done"
                 _jobs[job_id]["navidromeId"] = result.get("navidromeId") or navidrome_id
                 _jobs[job_id]["bitrate"] = int(result.get("bitrate") or 0)
-                _jobs[job_id]["handedOff"] = True
-                _jobs[job_id]["message"] = "An SABnzbd übergeben"
+                _jobs[job_id]["handedOff"] = False
+                _jobs[job_id]["replaced"] = bool(result.get("replaced"))
+                _jobs[job_id]["message"] = "Fertig"
                 _jobs[job_id]["title"] = result.get("title") or _jobs[job_id].get("title") or ""
             return
 

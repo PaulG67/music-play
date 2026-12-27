@@ -242,8 +242,9 @@ nicht.
 
 Unter **Konfig → Usenet · SABnzbd** Indexer-URL, API-Key, SABnzbd-URL, SABnzbd-Key
 und die Kategorie eintragen. Im Menü **Bessere Qualität** erscheinen dann Usenet-Treffer.
-Music Play übergibt das NZB mit dieser Kategorie an SABnzbd. Den fertigen Titel importiert
-danach die andere App in die Navidrome-Bibliothek.
+Music Play übergibt das NZB mit dieser Kategorie an SABnzbd und prüft danach, ob der
+Download fertig ist. Anschliessend prüft es, ob die Datei in Navidrome ersetzt wurde und
+die neue Qualität vorhanden ist. Den Import selbst macht die andere App.
 
 ### Sync (Playlists)
 
