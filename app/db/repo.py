@@ -126,6 +126,14 @@ def get_track(session: Session, track_id: str) -> dict | None:
     return _track_to_dict(row) if row else None
 
 
+def set_track_thumbnail(session: Session, track_id: str, thumbnail: str) -> bool:
+    row = session.get(Track, track_id)
+    if row is None or not thumbnail:
+        return False
+    row.thumbnail = thumbnail
+    return True
+
+
 def get_tracks(session: Session, track_ids: list[str]) -> dict[str, dict]:
     if not track_ids:
         return {}

@@ -338,18 +338,45 @@ async def _fallback_from_meta(request: Request, track: dict) -> Response | None:
     return None
 
 
-async def fetch_navidrome_cover(cover_id: str, size: int = 544) -> Response:
+def _cover_response(data: bytes, media_type: str) -> Response:
+    return Response(
+        data,
+        media_type=media_type,
+        headers={"Cache-Control": "no-cache, max-age=0, must-revalidate"},
+    )
+
+
+async def fetch_navidrome_cover(cover_id: str, size: int = 544, prefer_local: bool = False) -> Response:
+    from app.navidrome import artwork
+
+    async def local_cover() -> Response | None:
+        local = await run_in_threadpool(artwork.local_cover_bytes, cover_id)
+        if not local:
+            return None
+        return _cover_response(local, artwork.cover_media_type(local))
+
+    if prefer_local:
+        found = await local_cover()
+        if found is not None:
+            return found
     try:
         url = await run_in_threadpool(navidrome.cover_url, cover_id, size)
         response = await _http.get(url)
         response.raise_for_status()
+        if response.content:
+            return _cover_response(
+                response.content,
+                response.headers.get("content-type", "image/jpeg"),
+            )
     except Exception as exc:
         logger.debug("Navidrome-Cover {} nicht abrufbar: {}", cover_id, exc)
-        return Response(status_code=404, content=b"Kein Cover")
+    found = await local_cover()
+    if found is not None:
+        return found
     return Response(
-        response.content,
-        media_type=response.headers.get("content-type", "image/jpeg"),
-        headers={"Cache-Control": "public, max-age=604800"},
+        status_code=404,
+        content=b"Kein Cover",
+        headers={"Cache-Control": "no-cache, max-age=0, must-revalidate"},
     )
 
 

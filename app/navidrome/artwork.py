@@ -27,6 +27,9 @@ from app.ytm import mapper
 
 _AUDIO = AUDIO_SUFFIXES
 _HEADERS = {"User-Agent": f"MusicPlay/{APP_VERSION} (https://github.com/PaulG67/music-play)"}
+_LOCAL_COVER_CACHE: dict[str, tuple[float, bytes | None]] = {}
+_LOCAL_COVER_TTL = 20.0
+_RECENT_COVERS: dict[str, bytes] = {}
 _MB_HEADERS = {
     "User-Agent": f"MusicPlay/{APP_VERSION} ( https://github.com/PaulG67/music-play )",
     "Accept": "application/json",
@@ -483,7 +486,9 @@ def _enrich_track(track: dict) -> dict:
             data["artist"] = song.get("artist") or data.get("artist") or ""
             data["album"] = song.get("album") or data.get("album") or ""
             data["path"] = song.get("path") or data.get("path") or ""
+            data["navidromeThumbnail"] = song.get("thumbnail") or ""
             data["thumbnail"] = data.get("thumbnail") or song.get("thumbnail") or ""
+            data["album_id"] = data.get("album_id") or song.get("album_id") or ""
         with session_scope() as session:
             link = repo.navidrome_link_by_song(session, nd_id)
         if link:
@@ -789,20 +794,192 @@ def embed_cover(track: dict, url: str, *, album: bool = False) -> dict:
             logger.warning("Cover in {} nicht eingebettet: {}", target.name, exc)
             raise RuntimeError(f"Cover konnte nicht in {target.name} geschrieben werden: {exc}") from exc
     _write_folder_image(path.parent, jpeg)
+    nd_id = str(track.get("navidromeId") or nd_ids.unwrap(track.get("id")) or "").strip()
+    cover_key = ""
+    thumb = str(track.get("navidromeThumbnail") or track.get("thumbnail") or "")
+    if "/api/navidrome/cover/" in thumb:
+        cover_key = thumb.split("/api/navidrome/cover/", 1)[1].split("?", 1)[0]
+    remember_cover(
+        jpeg,
+        nd_id,
+        str(track.get("id") or ""),
+        str(track.get("album_id") or track.get("albumId") or ""),
+        cover_key,
+    )
+    invalidate_local_cover_cache()
     try:
         with NavidromeClient() as client:
             client.start_scan()
     except Exception as exc:
         logger.debug("Navidrome-Scan nach Cover: {}", exc)
+    version = int(time.time())
     return {
         "ok": True,
         "path": str(path),
         "files": embedded,
         "folder": str(path.parent),
+        "coverVersion": version,
+        "thumbnail": f"/api/navidrome/cover/{nd_id}" if nd_id else "",
         "folderHost": f"{settings.navidrome_music_host.rstrip('/')}/{path.parent.relative_to(_music_root()).as_posix()}"
         if _inside_library(path.parent)
         else str(path.parent),
     }
+
+
+def remember_cover(jpeg: bytes, *keys: str) -> None:
+    if not jpeg:
+        return
+    for raw in keys:
+        key = str(raw or "").strip()
+        if key.startswith("nd:"):
+            key = key[3:]
+        if key:
+            _RECENT_COVERS[key] = jpeg
+
+
+def invalidate_local_cover_cache() -> None:
+    _LOCAL_COVER_CACHE.clear()
+
+
+def cover_media_type(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:3] == b"GIF":
+        return "image/gif"
+    return "image/jpeg"
+
+
+def _cover_lookup_ids(cover_id: str) -> list[str]:
+    cid = str(cover_id or "").strip()
+    if cid.startswith("nd:"):
+        cid = cid[3:]
+    if not cid:
+        return []
+    ids = [cid]
+    if "_" in cid:
+        base, suffix = cid.rsplit("_", 1)
+        if base and suffix and all(char in "0123456789abcdefABCDEF" for char in suffix):
+            ids.append(base)
+    return ids
+
+
+def read_embedded_cover(path: Path) -> bytes | None:
+    if not path.is_file():
+        return None
+    suffix = path.suffix.lower()
+    try:
+        if suffix == ".mp3":
+            from mutagen.id3 import ID3, ID3NoHeaderError
+
+            try:
+                tags = ID3(path)
+            except ID3NoHeaderError:
+                return None
+            pictures = tags.getall("APIC") if tags else []
+            if pictures and pictures[0].data:
+                return bytes(pictures[0].data)
+        elif suffix == ".flac":
+            from mutagen.flac import FLAC
+
+            audio = FLAC(path)
+            if audio.pictures:
+                return bytes(audio.pictures[0].data)
+        elif suffix in {".m4a", ".mp4", ".aac"}:
+            from mutagen.mp4 import MP4
+
+            audio = MP4(path)
+            covers = (audio.tags or {}).get("covr") or []
+            if covers:
+                return bytes(covers[0])
+        elif suffix in {".opus", ".ogg"}:
+            import base64
+
+            from mutagen.flac import Picture
+            from mutagen.oggopus import OggOpus
+            from mutagen.oggvorbis import OggVorbis
+
+            audio = OggOpus(path) if suffix == ".opus" else OggVorbis(path)
+            encoded = (audio.get("metadata_block_picture") or [None])[0]
+            if encoded:
+                picture = Picture(base64.b64decode(encoded))
+                if picture.data:
+                    return bytes(picture.data)
+    except Exception as exc:
+        logger.debug("Eingebettetes Cover in {} nicht lesbar: {}", path.name, exc)
+    return None
+
+
+def cover_bytes_for_audio(path: Path) -> bytes | None:
+    folder = path.parent
+    newest: tuple[float, Path] | None = None
+    for name in ("cover.jpg", "folder.jpg", "album.jpg", "front.jpg"):
+        candidate = folder / name
+        if candidate.is_file() and candidate.stat().st_size > 32:
+            stamp = candidate.stat().st_mtime
+            if newest is None or stamp >= newest[0]:
+                newest = (stamp, candidate)
+    embedded = read_embedded_cover(path)
+    if newest is not None:
+        folder_bytes = newest[1].read_bytes()
+        if embedded and path.stat().st_mtime > newest[0] + 1:
+            return embedded
+        return folder_bytes
+    return embedded
+
+
+def local_cover_bytes(cover_id: str) -> bytes | None:
+    cid = str(cover_id or "").strip()
+    if cid.startswith("nd:"):
+        cid = cid[3:]
+    if not cid:
+        return None
+    recent = _RECENT_COVERS.get(cid)
+    if recent:
+        return recent
+    now = time.time()
+    cached = _LOCAL_COVER_CACHE.get(cid)
+    if cached and now - cached[0] < _LOCAL_COVER_TTL:
+        return cached[1]
+    data = _resolve_local_cover(cid)
+    _LOCAL_COVER_CACHE[cid] = (now, data)
+    return data
+
+
+def _resolve_local_cover(cid: str) -> bytes | None:
+    if not config.configured():
+        return None
+    songs: list[dict] = []
+    try:
+        with NavidromeClient() as client:
+            for lookup_id in _cover_lookup_ids(cid):
+                song = client.get_song(lookup_id)
+                if song:
+                    songs = [song]
+                    break
+                try:
+                    album = client.get_album(lookup_id)
+                except Exception:
+                    album = None
+                if album:
+                    songs = list(album.get("tracks") or [])
+                    break
+                playlist = client.get_playlist(lookup_id)
+                if playlist:
+                    songs = list(playlist.get("tracks") or [])
+                    break
+    except Exception as exc:
+        logger.debug("Lokales Cover für {} nicht auflösbar: {}", cid, exc)
+        return None
+    for song in songs:
+        path = resolve_audio_path({**song, "navidromeId": song.get("navidromeId") or cid})
+        if path is None:
+            continue
+        data = cover_bytes_for_audio(path)
+        if data:
+            return data
+    return None
 
 
 def embed_image_file(audio_path: Path, image_path: Path) -> None:

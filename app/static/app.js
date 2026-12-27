@@ -123,6 +123,7 @@
     online: navigator.onLine,
     home: null,
     homeEditing: false,
+    coverEpoch: 0,
   };
 
   const PLACEHOLDER =
@@ -398,14 +399,23 @@
     if (!url) return PLACEHOLDER;
     if (url.startsWith("/")) {
       const join = url.includes("?") ? "&" : "?";
-      return `${url}${join}size=${size}`;
+      const bust =
+        url.startsWith("/api/navidrome/cover/") && state.coverEpoch ? `&v=${state.coverEpoch}` : "";
+      return `${url}${join}size=${size}${bust}`;
     }
     return `/api/cover?u=${encodeURIComponent(url)}&size=${size}`;
   }
 
-  function cover(url, size) {
+  function cover(url, size, fallbackUrl) {
     const image = element("img", { src: coverUrl(url, size ? size * 2 : 320), alt: "", loading: "lazy" });
-    image.addEventListener("error", () => (image.src = PLACEHOLDER));
+    image.addEventListener("error", () => {
+      if (fallbackUrl && image.dataset.fallback !== "1") {
+        image.dataset.fallback = "1";
+        image.src = coverUrl(fallbackUrl, size ? size * 2 : 320);
+        return;
+      }
+      image.src = PLACEHOLDER;
+    });
     if (size) {
       image.width = size;
       image.height = size;
@@ -1027,7 +1037,7 @@
       Player.play(tracks, 0);
     }
     return element("div", { class: "hero" }, [
-      cover(thumbnail, 232),
+      cover(thumbnail || (tracks[0] && tracks[0].thumbnail), 232, tracks[0] && tracks[0].thumbnail),
       element("div", { class: "hero-meta" }, [
         element("span", { class: "hero-kind", text: kind }),
         element("h1", { text: title }),
@@ -5161,12 +5171,28 @@
             path: data.path || track.path || "",
           },
         });
+        state.coverEpoch = Number(result.coverVersion) || Date.now();
+        const ndId =
+          data.navidromeId ||
+          track.navidromeId ||
+          (String(track.id || "").startsWith("nd:") ? String(track.id).slice(3) : "");
+        if (result.thumbnail) track.thumbnail = result.thumbnail;
+        else if (ndId) track.thumbnail = `/api/navidrome/cover/${ndId}`;
+        else if (chosen.url) track.thumbnail = chosen.url;
+        const playing = Player.current && Player.current();
+        if (playing && (playing.id === track.id || playing.navidromeId === track.navidromeId || playing.navidromeId === ndId)) {
+          playing.thumbnail = track.thumbnail;
+          if ($("mini-cover")) $("mini-cover").src = coverUrl(track.thumbnail, 128);
+          if ($("np-cover")) $("np-cover").src = coverUrl(track.thumbnail, 640);
+        }
+        closeSheet();
         showNotice(
           "Cover gespeichert",
           album
-            ? `Cover in ${result.files} Dateien und den Albumordner geschrieben. Navidrome scannt neu.`
-            : "Cover in die Datei geschrieben. Navidrome scannt neu."
+            ? `Cover in ${result.files} Dateien und den Albumordner geschrieben.`
+            : "Cover in die Datei geschrieben."
         );
+        if (state.route) render(state.route, true);
       } catch (error) {
         setBusy(false);
         showNotice("Cover nicht gespeichert", error.message || "Unbekannter Fehler", {

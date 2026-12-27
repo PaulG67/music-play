@@ -1177,13 +1177,18 @@ async def embed_cover(request: Request, payload: dict = Body(...)):
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    thumbnail = str(result.get("thumbnail") or "").strip()
+    video_id = str(payload.get("videoId") or payload.get("id") or "").strip()
+    if thumbnail and video_id and not video_id.startswith("nd:"):
+        with session_scope() as session:
+            repo.set_track_thumbnail(session, video_id, thumbnail)
     return result
 
 
 @router.get("/navidrome/cover/{cover_id}")
-async def navidrome_cover(request: Request, cover_id: str, size: int = 544):
+async def navidrome_cover(request: Request, cover_id: str, size: int = 544, v: str | None = None):
     _require_session(request)
-    return await media.fetch_navidrome_cover(cover_id, size)
+    return await media.fetch_navidrome_cover(cover_id, size, prefer_local=bool(v))
 
 
 @router.post("/navidrome/playlists")
