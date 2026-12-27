@@ -52,6 +52,10 @@
           Description="Unraid-Pfad der Musikbibliothek. Denselben Share wie Navidrome wählen, z. B. /mnt/user/music. Wird im Container als /music eingehängt. Ohne diesen Pfad bleiben Downloads nur im Cache."
           Type="Path" Display="always" Required="true" Mask="false">/mnt/user/music</Config>
 
+  <Config Name="Usenet-Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="ro"
+          Description="Complete-Ordner von SABnzbd. Denselben Share wählen, den SABnzbd für fertige Downloads nutzt. Music Play liest die Datei von dort und ersetzt den Titel in der Musikbibliothek."
+          Type="Path" Display="advanced" Required="false" Mask="false">/mnt/user/downloads</Config>
+
   <Config Name="Musik-Pfad Variable" Target="NAVIDROME_MUSIC_HOST" Default="/mnt/user/music" Mode=""
           Description="Derselbe Unraid-Pfad wie unter Musik-Pfad. Die App zeigt ihn unter Konfig an. Bei anderem Share denselben Wert eintragen."
           Type="Variable" Display="always" Required="true" Mask="false">/mnt/user/music</Config>

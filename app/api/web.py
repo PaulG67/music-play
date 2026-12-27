@@ -21,6 +21,10 @@ from app.mediasync import config as mediasync_config
 from app.mediasync.client import MediaSyncError
 from app.musikat import config as musikat_config
 from app.musikat.client import MusiKatClient
+from app.usenet import config as usenet_config
+from app.usenet import status as usenet_status
+from app.usenet.newznab import IndexerError
+from app.usenet.sabnzbd import SabnzbdError
 from app.navidrome import artwork as nd_artwork
 from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
@@ -995,6 +999,7 @@ async def status(request: Request):
         "navidrome": navidrome.status(),
         "mediasync": mediasync.status(),
         "musikat": musikat_status(),
+        "usenet": usenet_status.status() if auth_store.is_admin(user) else {"configured": usenet_config.configured()},
         "oidc": (
             {
                 **oidc_config.public_view(),
@@ -1332,6 +1337,56 @@ async def save_musikat(request: Request, payload: dict = Body(...)):
 # --------------------------------------------------------------------------
 # MediaSync
 # --------------------------------------------------------------------------
+
+
+@router.get("/usenet")
+async def usenet_get(request: Request):
+    _require_admin(request)
+    return await run_in_threadpool(usenet_status.status)
+
+
+@router.put("/usenet")
+async def save_usenet(request: Request, payload: dict = Body(...)):
+    _require_admin(request)
+    stored = usenet_config.load()
+    indexer_url = (payload.get("indexerUrl") if payload.get("indexerUrl") is not None else stored.get("indexer_url") or "").strip().rstrip("/")
+    sab_url = (payload.get("sabnzbdUrl") if payload.get("sabnzbdUrl") is not None else stored.get("sabnzbd_url") or "").strip().rstrip("/")
+    indexer_key = payload.get("indexerApiKey")
+    sab_key = payload.get("sabnzbdApiKey")
+    if indexer_url and (indexer_key or stored.get("indexer_api_key")):
+        try:
+            from app.usenet import newznab
+
+            await run_in_threadpool(
+                newznab.fetch_caps,
+                indexer_url,
+                indexer_key or stored.get("indexer_api_key") or "",
+            )
+        except (IndexerError, Exception) as exc:
+            raise HTTPException(status_code=400, detail=f"Indexer-Verbindung fehlgeschlagen: {exc}") from exc
+    if sab_url and (sab_key or stored.get("sabnzbd_api_key")):
+        try:
+            from app.usenet import sabnzbd
+
+            await run_in_threadpool(
+                sabnzbd.ping,
+                sab_url,
+                sab_key or stored.get("sabnzbd_api_key") or "",
+            )
+        except (SabnzbdError, Exception) as exc:
+            raise HTTPException(status_code=400, detail=f"SABnzbd-Verbindung fehlgeschlagen: {exc}") from exc
+    usenet_config.save(
+        {
+            "indexer_url": indexer_url,
+            "indexer_api_key": indexer_key,
+            "sabnzbd_url": sab_url,
+            "sabnzbd_api_key": sab_key,
+            "sabnzbd_category": payload.get("sabnzbdCategory"),
+            "download_dir": payload.get("downloadDir"),
+            "sab_complete_dir": payload.get("sabCompleteDir"),
+        }
+    )
+    return (await run_in_threadpool(usenet_status.status)) | {"ok": True}
 
 
 @router.get("/mediasync")

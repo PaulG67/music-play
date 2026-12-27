@@ -809,6 +809,17 @@ def _run_replace(
                 _jobs[job_id]["title"] = result.get("title") or _jobs[job_id].get("title") or ""
             return
 
+        if source == "usenet" and candidate:
+            progress("Lade bessere Qualität aus dem Usenet …")
+            result = nd_quality.replace_via_usenet(navidrome_id, candidate, progress=progress)
+            with _jobs_lock:
+                _jobs[job_id]["status"] = "done"
+                _jobs[job_id]["navidromeId"] = result.get("navidromeId")
+                _jobs[job_id]["bitrate"] = int(result.get("bitrate") or 0)
+                _jobs[job_id]["message"] = "Fertig"
+                _jobs[job_id]["title"] = result.get("title") or _jobs[job_id].get("title") or ""
+            return
+
         progress("Suche direkte YouTube-Quelle …")
         youtube = nd_quality.resolve_direct_video_id(navidrome_id, video_id, candidate)
         if not youtube:

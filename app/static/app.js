@@ -2594,6 +2594,105 @@
     ]);
   }
 
+  function usenetSettings(status) {
+    const usenet = status.usenet || {};
+    const cats = Array.isArray(usenet.categories) ? usenet.categories : [];
+    const categoryChoices = cats.length
+      ? cats.map((name) => ({ value: name, label: name }))
+      : [{ value: usenet.sabnzbdCategory || "", label: usenet.sabnzbdCategory || "Standard" }];
+    return configCard(
+      "Usenet · SABnzbd",
+      usenet.configured
+        ? usenet.reachable
+          ? "Indexer und SABnzbd sind verbunden. Unter Bessere Qualität erscheinen Usenet-Treffer."
+          : "Gespeichert, aber Indexer oder SABnzbd antwortet nicht. URLs und API-Keys prüfen."
+        : "Für bessere Qualität per Usenet: Newznab-Indexer und SABnzbd eintragen. Den Complete-Ordner von SABnzbd zusätzlich nach /downloads einhängen.",
+      ICONS.hub,
+      [
+        element("div", { class: "settings-form" }, [
+          labeledInput("usenet-url", "Indexer-URL", {
+            type: "url",
+            value: usenet.indexerUrl || "",
+            placeholder: "https://indexer.example",
+            autocomplete: "off",
+          }),
+          labeledInput("usenet-key", "Indexer-API-Key", {
+            type: "password",
+            placeholder: usenet.indexerKeySet ? "Unverändert lassen" : "API-Key",
+            autocomplete: "new-password",
+          }),
+          labeledInput("sab-url", "SABnzbd-URL", {
+            type: "url",
+            value: usenet.sabnzbdUrl || "",
+            placeholder: "http://192.168.0.188:8080",
+            autocomplete: "off",
+          }),
+          labeledInput("sab-key", "SABnzbd-API-Key", {
+            type: "password",
+            placeholder: usenet.sabnzbdKeySet ? "Unverändert lassen" : "API-Key",
+            autocomplete: "new-password",
+          }),
+          cats.length
+            ? labeledSelect("sab-cat", "SABnzbd-Kategorie", categoryChoices, usenet.sabnzbdCategory || cats[0] || "")
+            : labeledInput("sab-cat", "SABnzbd-Kategorie", {
+                type: "text",
+                value: usenet.sabnzbdCategory || "",
+                placeholder: "music",
+                autocomplete: "off",
+              }),
+          labeledInput("usenet-dir", "Download-Ordner in Music Play", {
+            type: "text",
+            value: usenet.downloadDir || "/downloads",
+            placeholder: "/downloads",
+            autocomplete: "off",
+            hint: usenet.downloadDirExists
+              ? "Dieser Ordner ist im Container sichtbar."
+              : "Ordner fehlt. In Unraid denselben Complete-Share wie SABnzbd nach /downloads einhängen.",
+          }),
+          labeledInput("sab-complete", "SABnzbd-Complete-Pfad", {
+            type: "text",
+            value: usenet.sabCompleteDir || "/downloads",
+            placeholder: "/downloads",
+            autocomplete: "off",
+            hint: "Pfad, wie SABnzbd den fertigen Ordner selbst sieht, oft /downloads oder /data/complete.",
+          }),
+          usenet.indexerError
+            ? element("p", { class: "muted", text: `Indexer: ${usenet.indexerError}` })
+            : null,
+          usenet.sabnzbdError
+            ? element("p", { class: "muted", text: `SABnzbd: ${usenet.sabnzbdError}` })
+            : null,
+          element("div", { class: "row-buttons" }, [
+            element("button", {
+              class: "chip solid",
+              text: "Speichern",
+              onclick: async () => {
+                try {
+                  const data = await api("/api/usenet", {
+                    method: "PUT",
+                    body: {
+                      indexerUrl: $("usenet-url").value.trim(),
+                      indexerApiKey: $("usenet-key").value,
+                      sabnzbdUrl: $("sab-url").value.trim(),
+                      sabnzbdApiKey: $("sab-key").value,
+                      sabnzbdCategory: $("sab-cat").value.trim(),
+                      downloadDir: $("usenet-dir").value.trim(),
+                      sabCompleteDir: $("sab-complete").value.trim(),
+                    },
+                  });
+                  toast(data.reachable ? "Usenet und SABnzbd verbunden" : "Gespeichert");
+                  render(state.route, true);
+                } catch (error) {
+                  toast(error.message);
+                }
+              },
+            }),
+          ]),
+        ]),
+      ]
+    );
+  }
+
   function mediasyncSettings(status) {
     const ms = status.mediasync || {};
     state.mediasync = ms;
@@ -3703,6 +3802,9 @@
         connectionPill(Boolean(nd.configured && nd.reachable), nd.configured && nd.reachable ? "Navidrome" : "Navidrome aus"),
         connectionPill(Boolean(ms.configured && ms.reachable), ms.configured && ms.reachable ? "MediaSync" : "MediaSync aus"),
         connectionPill(Boolean((status.musikat || {}).configured && (status.musikat || {}).reachable), (status.musikat || {}).configured && (status.musikat || {}).reachable ? "MusiKat" : "MusiKat aus"),
+        status.isAdmin
+          ? connectionPill(Boolean((status.usenet || {}).configured && (status.usenet || {}).reachable), (status.usenet || {}).configured && (status.usenet || {}).reachable ? "Usenet" : "Usenet aus")
+          : null,
         connectionPill(Boolean((status.oidc || {}).enabled), (status.oidc || {}).enabled ? "OIDC" : "OIDC aus"),
       ]),
       element("div", { class: "config-grid" }, [
@@ -3712,6 +3814,7 @@
         navidromeSettings(status),
         status.isAdmin ? usersAdminSettings(users.users) : null,
         musikatSettings(status),
+        status.isAdmin ? usenetSettings(status) : null,
         mediasyncSettings(status),
         amperfySettings(status),
         shazamSettings(hub || {}),
@@ -3813,8 +3916,11 @@
     }
     try {
       const jobs = await waitForJobs([job], null, {
-        timeoutMs: 16 * 60 * 1000,
-        timeoutMessage: "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
+        timeoutMs: (option && option.source === "usenet" ? 30 : 16) * 60 * 1000,
+        timeoutMessage:
+          option && option.source === "usenet"
+            ? "Usenet-Download dauert zu lange. In SABnzbd prüfen, ob der Auftrag noch läuft."
+            : "Ersetzen dauert zu lange. Im Hub prüfen, ob der Download noch läuft.",
         onStatus: (current) => {
           const msg = current.message || (current.status === "running" ? "Download läuft …" : "Warte …");
           setJobBanner(`${title}: ${msg}`);
@@ -4789,6 +4895,7 @@
     try {
       data = await api("/api/navidrome/quality/search", {
         method: "POST",
+        timeout: 60000,
         body: {
           videoId: String(track.id || "").startsWith("nd:") ? "" : track.id,
           title: track.title,
@@ -4873,7 +4980,7 @@
       element("p", {
         class: "muted",
         text: ndId
-          ? "Music Play lädt nur YouTube-Audio. 128 kbit/s AAC steht immer zur Auswahl. Schlechtere Dateien (z. B. 48 kbit/s) ersetzen die Bibliothek nicht."
+          ? "YouTube-Audio und, falls unter Konfig eingerichtet, Usenet über SABnzbd. 128 kbit/s AAC steht immer zur Auswahl. Schlechtere Dateien ersetzen die Bibliothek nicht."
           : "Zum Ersetzen den Titel zuerst nach Navidrome legen.",
       }),
       ...options.map((option) => {

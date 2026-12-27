@@ -134,8 +134,9 @@ Dann in der Unraid-WebUI:
 2. Oben **Template** → **music-play** (User Templates)
 3. **Musik-Pfad** und **Musik-Pfad Variable** auf denselben Share setzen (Standard `/mnt/user/music`)
 4. **Config** muss `/mnt/user/appdata/music-play/config` bleiben (Logins, Playlists)
-5. **Admin-Benutzername** und **Admin-Passwort** setzen
-6. **Apply**
+5. Optional **Usenet-Downloads** auf denselben Complete-Share wie SABnzbd setzen (Standard `/mnt/user/downloads` → `/downloads`)
+6. **Admin-Benutzername** und **Admin-Passwort** setzen
+7. **Apply**
 
 WebUI: `http://<unraid-ip>:5080`
 
@@ -220,6 +221,10 @@ Alle Werte als Umgebungsvariablen, siehe `.env.example`:
 | `NAVIDROME_IMPORT_FOLDER` | `YouTube` | Unterordner für Imports |
 | `MEDIASYNC_URL` | – | z.B. `http://192.168.0.188:8090` (auch in der App unter Mehr) |
 | `MEDIASYNC_USER` / `MEDIASYNC_PASSWORD` | – | nur wenn MediaSync Anmeldung verlangt |
+| `USENET_INDEXER_URL` / `USENET_INDEXER_API_KEY` | – | Newznab-Indexer, auch unter Konfig |
+| `SABNZBD_URL` / `SABNZBD_API_KEY` | – | SABnzbd, auch unter Konfig |
+| `USENET_DOWNLOAD_DIR` | `/downloads` | Complete-Ordner, wie Music Play ihn sieht |
+| `SABNZBD_COMPLETE_DIR` | `/downloads` | Complete-Ordner, wie SABnzbd ihn sieht |
 | `LOG_LEVEL` | `INFO` | Protokollierung |
 
 ### Navidrome
@@ -234,6 +239,13 @@ Alle Werte als Umgebungsvariablen, siehe `.env.example`:
 
 Ohne beschreibbaren Musikordner geht Wiedergabe aus Navidrome trotzdem – nur der Import
 nicht.
+
+### Usenet · bessere Qualität
+
+Unter **Konfig → Usenet · SABnzbd** Indexer-URL, API-Key, SABnzbd-URL und SABnzbd-Key
+eintragen. Den Complete-Ordner von SABnzbd in Music Play nach `/downloads` einhängen.
+Im Menü **Bessere Qualität** erscheinen dann Usenet-Treffer. Music Play übergibt das NZB
+an SABnzbd, wartet auf die fertige Datei und ersetzt den Titel in Navidrome.
 
 ### Sync (Playlists)
 

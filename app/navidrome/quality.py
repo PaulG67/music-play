@@ -483,6 +483,102 @@ def _catalog_quality_options(track: dict) -> list[dict]:
     return options
 
 
+def _usenet_quality_options(track: dict) -> list[dict]:
+    from app.usenet import config as usenet_config
+    from app.usenet import download as usenet_download
+    from app.usenet import newznab
+
+    if not usenet_config.configured():
+        return []
+    title = (track.get("title") or "").strip()
+    artist = (track.get("artist") or "").strip()
+    album = (track.get("album") or "").strip()
+    if not title:
+        return []
+    try:
+        items = usenet_download.search_song(artist, title, album)
+    except Exception as exc:
+        logger.warning("Usenet-Qualitätssuche fehlgeschlagen: {}", exc)
+        return []
+    options: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        guid = str(item.get("guid") or item.get("nzb_url") or item.get("title") or "")
+        if not guid or guid in seen:
+            continue
+        seen.add(guid)
+        release = str(item.get("title") or "").strip()
+        bitrate, codec = _bitrate_from_text(release, item.get("category"), item.get("album"))
+        nzb_url = newznab.strip_apikey(str(item.get("nzb_url") or ""))
+        options.append(
+            {
+                "videoId": "",
+                "source": "usenet",
+                "sourceLabel": _SOURCE_LABELS["usenet"],
+                "title": title,
+                "artist": item.get("artist") or artist,
+                "album": item.get("album") or album,
+                "detail": release,
+                "duration": 0,
+                "bitrate": bitrate,
+                "codec": codec,
+                "ext": codec.lower(),
+                "formatId": "",
+                "candidate": {
+                    "id": f"usenet:{guid}"[:120],
+                    "source": "usenet",
+                    "source_label": _SOURCE_LABELS["usenet"],
+                    "artist": item.get("artist") or artist,
+                    "title": title,
+                    "album": item.get("album") or album,
+                    "release": release,
+                    "guid": guid,
+                    "nzbUrl": nzb_url,
+                    "bitrate": bitrate,
+                    "match": {
+                        "guid": guid,
+                        "nzb_url": nzb_url,
+                        "title": release,
+                        "artist": item.get("artist") or artist,
+                        "album": item.get("album") or album,
+                    },
+                },
+            }
+        )
+    return options
+
+
+def replace_via_usenet(navidrome_id: str, candidate: dict, progress=None) -> dict:
+    from app.navidrome.importer import install_file
+    from app.usenet import download as usenet_download
+
+    data = _hub_candidate(candidate or {})
+    with NavidromeClient() as client:
+        song = client.get_song(navidrome_id)
+    if not song:
+        raise RuntimeError("Titel nicht in Navidrome gefunden")
+
+    def note(text: str) -> None:
+        logger.info("Qualität: {}", text)
+        if callable(progress):
+            progress(text)
+
+    note("Starte Usenet-Download …")
+    produced = usenet_download.download_track(data, song, progress=note)
+    try:
+        return install_file(
+            navidrome_id,
+            produced,
+            wanted_bitrate=int(data.get("bitrate") or 0),
+            prefer_source_container=True,
+        )
+    finally:
+        try:
+            produced.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _mediasync_options(track: dict) -> list[dict]:
     from app.mediasync import config as ms_config
     from app.mediasync.client import MediaSyncClient
@@ -532,6 +628,7 @@ def search_quality(track: dict) -> dict:
     with ThreadPoolExecutor(max_workers=_PROBE_WORKERS) as pool:
         futures = [pool.submit(_probe_item, item) for item in _collect_candidates(data)]
         futures.append(pool.submit(_library_quality_options, data))
+        futures.append(pool.submit(_usenet_quality_options, data))
         for future in as_completed(futures):
             try:
                 result = future.result()
