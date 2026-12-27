@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from app.navidrome import artwork
 from app.navidrome import match as nd_match
-from app.subsonic.media import _looks_like_audio
+from app.subsonic.media import _looks_like_audio, content_disposition, serve_cached_file
 
 
 class FilenameMatchTests(unittest.TestCase):
@@ -60,6 +60,20 @@ class StreamTypeTests(unittest.TestCase):
         self.assertTrue(_looks_like_audio("video/mp4"))
         self.assertTrue(_looks_like_audio("application/mp4"))
         self.assertFalse(_looks_like_audio("application/json"))
+
+    def test_unicode_filename_headers_are_latin1(self) -> None:
+        name = "Rasputin (Boney M) – Epic Dark Gothic Orchestral _ Epic Dark Gotham Style.m4a"
+        header = content_disposition(name)
+        header.encode("latin-1")
+        self.assertIn("filename*=UTF-8''", header)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.write_bytes(b"x" * 128)
+            response = serve_cached_file({"path": path, "content_type": "audio/mp4"}, "bytes=0-15")
+            for key, value in response.headers.items():
+                key.encode("latin-1")
+                value.encode("latin-1")
+            self.assertEqual(response.status_code, 206)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 from fastapi import Request
@@ -77,13 +78,21 @@ def _file_iterator(path: Path, start: int, end: int):
             yield chunk
 
 
+def content_disposition(filename: str) -> str:
+    """HTTP headers are latin-1; keep an ASCII fallback plus RFC 5987 UTF-8 name."""
+    raw = Path(filename or "track").name or "track"
+    ascii_name = raw.encode("ascii", "replace").decode("ascii").replace("?", "_").replace('"', "")
+    ascii_name = ascii_name or "track"
+    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(raw)}"
+
+
 def serve_cached_file(entry: dict, range_header: str | None) -> Response:
     path: Path = entry["path"]
     size = path.stat().st_size
     common = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, max-age=86400",
-        "Content-Disposition": f'inline; filename="{path.name}"',
+        "Content-Disposition": content_disposition(path.name),
     }
 
     parsed = parse_range(range_header, size)
