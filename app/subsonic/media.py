@@ -16,8 +16,13 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 
 from app.core.logging import logger
 from app.core.settings import settings
+from app.jellyfin import config as jellyfin_config
+from app.jellyfin import ids as jf_ids
+from app.jellyfin.client import JellyfinClient, JellyfinError
 from app.navidrome import bridge as navidrome
 from app.navidrome import ids as nd_ids
+from app.navidrome import match as nd_match
+from app.ytm import client as ytm
 from app.ytm import mapper, streams
 
 CHUNK_SIZE = 256 * 1024
@@ -176,20 +181,23 @@ async def _proxy(source: streams.StreamSource, range_header: str | None) -> Resp
     )
 
 
-async def stream_navidrome(request: Request, song_id: str) -> Response:
-    range_header = request.headers.get("range")
-    try:
-        url = await run_in_threadpool(navidrome.stream_url, song_id)
-    except Exception as exc:
-        logger.error("Navidrome-Stream für {} nicht auflösbar: {}", song_id, exc)
-        return Response(status_code=502, content=b"Navidrome nicht erreichbar")
+def _looks_like_audio(content_type: str | None) -> bool:
+    ctype = (content_type or "").split(";")[0].strip().lower()
+    if not ctype:
+        return True
+    if ctype.startswith("audio/"):
+        return True
+    return ctype in {"application/octet-stream", "binary/octet-stream", "application/ogg"}
 
+
+async def _proxy_remote_audio(url: str, range_header: str | None, *, label: str) -> Response:
     headers = {"Range": range_header} if range_header else {}
     upstream = await _http.send(_http.build_request("GET", url, headers=headers), stream=True)
-    if upstream.status_code >= 400:
+    content_type = upstream.headers.get("content-type")
+    if upstream.status_code >= 400 or not _looks_like_audio(content_type):
         await upstream.aclose()
-        logger.error("Navidrome lieferte {} für {}", upstream.status_code, song_id)
-        return Response(status_code=502, content=b"Navidrome-Stream fehlgeschlagen")
+        logger.error("{} lieferte {} ({}) für Stream", label, upstream.status_code, content_type or "?")
+        return Response(status_code=502, content=f"{label}-Stream fehlgeschlagen".encode("utf-8"))
 
     passthrough = {}
     for header in ("content-length", "content-range", "content-type", "accept-ranges"):
@@ -215,6 +223,70 @@ async def stream_navidrome(request: Request, song_id: str) -> Response:
     )
 
 
+async def stream_navidrome(request: Request, song_id: str) -> Response:
+    range_header = request.headers.get("range")
+    try:
+        url = await run_in_threadpool(navidrome.stream_url, song_id)
+    except Exception as exc:
+        logger.error("Navidrome-Stream für {} nicht auflösbar: {}", song_id, exc)
+        return Response(status_code=502, content=b"Navidrome nicht erreichbar")
+    return await _proxy_remote_audio(url, range_header, label="Navidrome")
+
+
+def _jellyfin_stream_url(song_id: str, transcode_mp3: bool = False) -> str:
+    with JellyfinClient() as client:
+        return client.audio_stream_url(song_id, transcode_mp3=transcode_mp3)
+
+
+def _jellyfin_item(song_id: str) -> dict | None:
+    with JellyfinClient() as client:
+        return client.item(song_id)
+
+
+async def stream_jellyfin(request: Request, song_id: str) -> Response:
+    range_header = request.headers.get("range")
+    try:
+        url = await run_in_threadpool(_jellyfin_stream_url, song_id, False)
+    except Exception as exc:
+        logger.error("Jellyfin-Stream für {} nicht auflösbar: {}", song_id, exc)
+        return Response(status_code=502, content=b"Jellyfin nicht erreichbar")
+    response = await _proxy_remote_audio(url, range_header, label="Jellyfin")
+    if response.status_code < 400:
+        return response
+    try:
+        mp3_url = await run_in_threadpool(_jellyfin_stream_url, song_id, True)
+    except Exception as exc:
+        logger.error("Jellyfin-MP3 für {} nicht auflösbar: {}", song_id, exc)
+        return response
+    return await _proxy_remote_audio(mp3_url, range_header, label="Jellyfin")
+
+
+async def _fallback_from_meta(request: Request, track: dict) -> Response | None:
+    title = str((track or {}).get("title") or "").strip()
+    artist = str((track or {}).get("artist") or "").strip()
+    if not title:
+        return None
+    sample = {"title": title, "artist": artist, "album": (track or {}).get("album") or ""}
+    try:
+        found = await run_in_threadpool(nd_match.resolve, sample)
+    except Exception:
+        found = None
+    if found and found.get("id"):
+        nd_response = await stream_navidrome(request, str(found["id"]))
+        if nd_response.status_code < 400:
+            return nd_response
+    query = " ".join(part for part in (artist, title) if part).strip()
+    try:
+        hits = await run_in_threadpool(ytm.search, query, "songs", 5)
+    except Exception:
+        hits = []
+    for hit in hits or []:
+        video_id = str(hit.get("id") or "")
+        if video_id and not nd_ids.is_navidrome(video_id) and not jf_ids.is_jellyfin(video_id):
+            return await _stream_youtube(request, video_id)
+    return None
+
+
 async def fetch_navidrome_cover(cover_id: str, size: int = 544) -> Response:
     try:
         url = await run_in_threadpool(navidrome.cover_url, cover_id, size)
@@ -230,15 +302,8 @@ async def fetch_navidrome_cover(cover_id: str, size: int = 544) -> Response:
     )
 
 
-async def stream_track(request: Request, video_id: str) -> Response:
+async def _stream_youtube(request: Request, video_id: str) -> Response:
     range_header = request.headers.get("range")
-
-    navidrome_song = nd_ids.unwrap(video_id)
-    if not navidrome_song:
-        navidrome_song = await run_in_threadpool(navidrome.resolve_video, video_id)
-    if navidrome_song:
-        return await stream_navidrome(request, navidrome_song)
-
     entry = await run_in_threadpool(streams.cached_entry, video_id)
     if entry:
         return serve_cached_file(entry, range_header)
@@ -259,6 +324,39 @@ async def stream_track(request: Request, video_id: str) -> Response:
 
     await _schedule_prefetch(source)
     return await _proxy(source, range_header)
+
+
+async def stream_track(request: Request, video_id: str) -> Response:
+    jellyfin_song = jf_ids.unwrap(video_id)
+    if not jellyfin_song and jellyfin_config.configured() and jf_ids.looks_like_id(video_id):
+        jellyfin_song = video_id
+    if jellyfin_song:
+        response = await stream_jellyfin(request, jellyfin_song)
+        if response.status_code < 400:
+            return response
+        try:
+            meta = await run_in_threadpool(_jellyfin_item, jellyfin_song)
+        except (JellyfinError, Exception):
+            meta = None
+        fallback = await _fallback_from_meta(request, meta or {})
+        if fallback is not None:
+            return fallback
+        return Response(status_code=404, content=b"Titel nicht abspielbar")
+
+    navidrome_song = nd_ids.unwrap(video_id)
+    youtube_id = "" if navidrome_song else video_id
+    if not navidrome_song:
+        navidrome_song = await run_in_threadpool(navidrome.resolve_video, video_id)
+    if navidrome_song:
+        response = await stream_navidrome(request, navidrome_song)
+        if response.status_code < 400:
+            return response
+        if not youtube_id:
+            return response
+
+    if youtube_id:
+        return await _stream_youtube(request, youtube_id)
+    return Response(status_code=404, content=b"Titel nicht abspielbar")
 
 
 # --------------------------------------------------------------------------

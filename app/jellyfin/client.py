@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import httpx
 
+from urllib.parse import urlencode
+
 from app.core.logging import logger
 from app.core.settings import APP_NAME, APP_VERSION
 from app.jellyfin import config
+from app.jellyfin import ids as jf_ids
 from app.navidrome import match as nd_match
 
 
@@ -32,8 +35,10 @@ def _artist_name(raw: dict) -> str:
 
 
 def _map_audio(raw: dict) -> dict:
+    raw_id = str(raw.get("Id") or "")
     return {
-        "id": str(raw.get("Id") or ""),
+        "id": jf_ids.wrap(raw_id),
+        "jellyfinId": raw_id,
         "title": str(raw.get("Name") or raw.get("title") or ""),
         "artist": _artist_name(raw),
         "album": str(raw.get("Album") or ""),
@@ -409,6 +414,38 @@ class JellyfinClient:
                 return mapped
         return []
 
+    def audio_stream_url(self, item_id: str, *, transcode_mp3: bool = False) -> str:
+        raw_id = jf_ids.unwrap(item_id) or (item_id or "").strip()
+        if not raw_id:
+            raise JellyfinError("Jellyfin-Titel-ID fehlt", 400)
+        params = {"api_key": self.api_key}
+        user_id = self.resolve_user_id()
+        if user_id:
+            params["UserId"] = user_id
+        if transcode_mp3:
+            params["AudioCodec"] = "mp3"
+            path = f"/Audio/{raw_id}/stream.mp3"
+        else:
+            params["Static"] = "true"
+            path = f"/Audio/{raw_id}/stream"
+        return f"{self._url(path)}?{urlencode(params)}"
+
+    def item(self, item_id: str) -> dict | None:
+        raw_id = jf_ids.unwrap(item_id) or (item_id or "").strip()
+        if not raw_id:
+            return None
+        user_id = self.resolve_user_id()
+        paths = [f"/Users/{user_id}/Items/{raw_id}"] if user_id else []
+        paths.append(f"/Items/{raw_id}")
+        for path in paths:
+            try:
+                payload = self._get(path, {"Fields": "Artists,ArtistItems,Album,AlbumArtists,AlbumArtist"})
+            except JellyfinError:
+                continue
+            if isinstance(payload, dict) and payload.get("Id"):
+                return _map_audio(payload)
+        return None
+
     def find_track(self, track: dict) -> dict | None:
         title = str(track.get("title") or "").strip()
         artist = str(track.get("artist") or "").strip()
@@ -436,7 +473,7 @@ class JellyfinClient:
         user_id = self.resolve_user_id()
         if not user_id:
             raise JellyfinError("Jellyfin-Benutzer-ID fehlt", 400)
-        ids = [item for item in (item_ids or []) if item]
+        ids = [jf_ids.unwrap(item) or item for item in (item_ids or []) if item]
         body: dict = {"Name": name, "UserId": user_id, "MediaType": "Audio"}
         if ids:
             body["Ids"] = ids
@@ -458,7 +495,7 @@ class JellyfinClient:
         raise JellyfinError("Jellyfin hat keine Playlist-ID zurückgegeben")
 
     def add_items(self, playlist_id: str, item_ids: list[str]) -> None:
-        ids = [item for item in item_ids if item]
+        ids = [jf_ids.unwrap(item) or item for item in item_ids if item]
         if not ids:
             return
         user_id = self.resolve_user_id()

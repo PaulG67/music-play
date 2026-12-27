@@ -246,8 +246,22 @@
     // ------------------------------------------------------------ playback
 
     load(element, track) {
-      element.src = `/api/stream/${encodeURIComponent(track.id)}`;
+      const id = track && track.id;
+      if (!id) {
+        this.emit("error", "Titel konnte nicht geladen werden");
+        return;
+      }
+      element.src = `/api/stream/${encodeURIComponent(id)}`;
       element.load();
+    },
+
+    playError(error) {
+      const message = String((error && error.message) || "");
+      if (/no supported sources|not supported|failed to load/i.test(message)) {
+        this.emit("error", "Titel konnte nicht geladen werden");
+        return;
+      }
+      this.emit("error", message || "Wiedergabe fehlgeschlagen");
     },
 
     play(tracks, position) {
@@ -288,7 +302,7 @@
 
       this.load(element, track);
       this.applyOutput();
-      element.play().catch((error) => this.emit("error", error.message));
+      element.play().catch((error) => this.playError(error));
 
       this.emit("track", track);
       this.loadSegments(track);
@@ -300,7 +314,7 @@
       const element = this.el();
       if (element.paused) {
         this.resumeGraph();
-        element.play().catch((error) => this.emit("error", error.message));
+        element.play().catch((error) => this.playError(error));
       } else {
         element.pause();
       }

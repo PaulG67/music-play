@@ -117,7 +117,8 @@ class JellyfinPlaylistListTests(unittest.TestCase):
         with patch.object(JellyfinClient, "_get", side_effect=fake_get):
             found = self.client().find_track({"title": "Darkest Hour", "artist": "Some Band"})
         self.assertIsNotNone(found)
-        self.assertEqual(found["id"], "jf-1")
+        self.assertEqual(found["id"], "jf:jf-1")
+        self.assertEqual(found["jellyfinId"], "jf-1")
 
 
 if __name__ == "__main__":
