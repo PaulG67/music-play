@@ -462,17 +462,21 @@ class NavidromeClient:
         self._rest("updatePlaylist", {"playlistId": raw_id, "songIndexToRemove": remove_indexes})
 
     def create_playlist(self, name: str, song_ids: list[str], playlist_id: str | None = None) -> str | None:
-        params = self._auth_params()
+        form = dict(self._auth_params())
         if playlist_id:
-            params["id"] = playlist_id
-        params["name"] = name
-        pairs = list(params.items())
+            form["id"] = playlist_id
+        form["name"] = name
+        ids = []
         for song_id in song_ids:
             raw_song = nd_ids.unwrap(song_id) or song_id
             if raw_song:
-                pairs.append(("songId", raw_song))
+                ids.append(raw_song)
+        if ids:
+            form["songId"] = ids
         try:
-            response = self._http.post(f"{self.base}/rest/createPlaylist.view", data=pairs)
+            # httpx 0.28 needs a mapping here. A list of tuples is treated as raw
+            # bytes and raises "sequence item 1: expected a bytes-like object".
+            response = self._http.post(f"{self.base}/rest/createPlaylist.view", data=form)
             response.raise_for_status()
             body = (response.json() or {}).get("subsonic-response") or {}
         except httpx.HTTPError as exc:

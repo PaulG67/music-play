@@ -316,10 +316,25 @@ def remove_songs_from_playlist(
         client.remove_songs_from_playlist(playlist_id, indexes=indexes, song_ids=song_ids)
 
 
+def find_playlist_id_by_name(name: str) -> str:
+    needle = (name or "").strip().casefold()
+    if not needle or not config.configured():
+        return ""
+    with NavidromeClient() as client:
+        for playlist in client.playlists():
+            if (playlist.get("name") or "").strip().casefold() == needle:
+                return str(playlist.get("navidromeId") or nd_ids.unwrap(playlist.get("id")) or "")
+    return ""
+
+
 def create_named_playlist(name: str, song_ids: list[str]) -> str | None:
     if not config.configured():
         raise NavidromeError("Navidrome ist nicht konfiguriert", 400)
+    existing = find_playlist_id_by_name(name)
     with NavidromeClient() as client:
+        if existing:
+            client.add_songs_to_playlist(existing, song_ids)
+            return existing
         return client.create_playlist(name, song_ids)
 
 

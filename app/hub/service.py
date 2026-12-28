@@ -188,6 +188,16 @@ def start_import(
                     if result.get("playlistId") and not current_pid:
                         current_pid = result["playlistId"]
                         current_name = ""
+                        try:
+                            hub_config.save(
+                                {
+                                    **hub_config.load(),
+                                    "default_playlist_id": current_pid,
+                                    "default_playlist_name": name or hub_config.load().get("default_playlist_name") or "",
+                                }
+                            )
+                        except Exception as exc:
+                            logger.debug("Hub-Playlist-ID nicht gespeichert: {}", exc)
                     results.append(result)
                 except Exception as exc:
                     logger.warning("Hub-Import fehlgeschlagen ({}): {}", label, exc)
