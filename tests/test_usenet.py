@@ -96,6 +96,69 @@ class UsenetGrabTests(unittest.TestCase):
         self.assertEqual(result["bitrate"], 1411)
         self.assertEqual(result["category"], "music")
 
+    def test_search_song_singles_only_skips_album_releases(self) -> None:
+        items = [
+            {
+                "title": "Daft Punk - Discovery FLAC",
+                "artist": "Daft Punk",
+                "album": "Discovery",
+                "track": "",
+                "nzb_url": "https://indexer.test/album",
+            },
+            {
+                "title": "Daft Punk - Aerodynamic SINGLE FLAC",
+                "artist": "Daft Punk",
+                "album": "Aerodynamic",
+                "track": "Aerodynamic",
+                "nzb_url": "https://indexer.test/single",
+            },
+        ]
+        with (
+            patch("app.usenet.download.usenet_config.indexer_ready", return_value=True),
+            patch(
+                "app.usenet.download.usenet_config.load",
+                return_value={"indexer_url": "https://indexer.test", "indexer_api_key": "idx"},
+            ),
+            patch("app.usenet.download._caps", return_value={}),
+            patch("app.usenet.download.newznab.search_music", return_value={"items": items}),
+        ):
+            found = usenet_download.search_song("Daft Punk", "Aerodynamic", singles_only=True)
+        self.assertEqual(len(found), 1)
+        self.assertIn("SINGLE", found[0]["title"])
+
+    def test_grab_new_song_waits_for_library_title(self) -> None:
+        candidate = {
+            "nzbUrl": "https://indexer.test/nzb?id=1",
+            "release": "Daft Punk - Aerodynamic SINGLE FLAC",
+            "title": "Aerodynamic",
+        }
+        song = {"title": "Aerodynamic", "artist": "Daft Punk"}
+        with (
+            patch("app.usenet.download.usenet_config.configured", return_value=True),
+            patch(
+                "app.usenet.download.usenet_config.load",
+                return_value={
+                    "indexer_api_key": "idx",
+                    "sabnzbd_url": "http://sab.test",
+                    "sabnzbd_api_key": "sab",
+                    "sabnzbd_category": "music",
+                },
+            ),
+            patch("app.usenet.download.newznab.download_nzb", return_value=(b"<nzb/>", "a.nzb")),
+            patch("app.usenet.download.sabnzbd.add_nzb", return_value={"nzo_ids": ["nzo-1"]}),
+            patch("app.usenet.download.sabnzbd.wait_for_completion", return_value={"status": "Completed"}),
+            patch("app.usenet.download.wait_for_library_upgrade") as wait_upgrade,
+            patch(
+                "app.usenet.download.wait_for_library_song",
+                return_value={"id": "new-1", "navidromeId": "new-1", "title": "Aerodynamic", "bitrate": 980, "suffix": "flac"},
+            ) as wait_song,
+        ):
+            result = usenet_download.grab_release(candidate, song, expect_upgrade=False)
+        wait_upgrade.assert_not_called()
+        wait_song.assert_called_once()
+        self.assertFalse(result["replaced"])
+        self.assertEqual(result["navidromeId"], "new-1")
+
     def test_library_upgraded_when_bitrate_rises(self) -> None:
         before = {"bitrate": 128, "fileBitrate": 128, "suffix": "mp3", "path": "/music/a.mp3", "size": 100, "mtime": 1}
         after = {"bitrate": 1411, "fileBitrate": 980, "suffix": "flac", "path": "/music/a.flac", "size": 800, "mtime": 9}

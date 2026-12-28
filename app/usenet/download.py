@@ -12,7 +12,7 @@ from app.usenet import sabnzbd
 _CAPS: dict = {"at": 0.0, "data": None}
 
 
-def search_song(artist: str, title: str, album: str = "") -> list[dict]:
+def search_song(artist: str, title: str, album: str = "", *, singles_only: bool = False) -> list[dict]:
     if not usenet_config.indexer_ready():
         return []
     data = usenet_config.load()
@@ -31,19 +31,24 @@ def search_song(artist: str, title: str, album: str = "") -> list[dict]:
         for item in found.get("items") or []
         if newznab.music_item_matches_artist(item, artist) and newznab.music_item_matches_track(item, title, album)
     ]
-    if not items:
+    if not items and not singles_only:
         items = [
             item
             for item in found.get("items") or []
             if newznab.music_item_matches_artist(item, artist)
         ]
-    preferred, _kind = newznab.prefer_song_releases(items, title)
-    ranked = preferred or items
+    preferred, kind = newznab.prefer_song_releases(items, title)
+    if singles_only:
+        ranked = [item for item in preferred if newznab.music_item_is_single(item, title)]
+        if kind != "single":
+            ranked = [item for item in items if newznab.music_item_is_single(item, title)]
+    else:
+        ranked = preferred or items
     ranked.sort(key=_release_rank, reverse=True)
     return ranked[:12]
 
 
-def grab_release(candidate: dict, song: dict, progress=None) -> dict:
+def grab_release(candidate: dict, song: dict, progress=None, *, expect_upgrade: bool = True) -> dict:
     if not usenet_config.configured():
         raise RuntimeError("Usenet und SABnzbd sind unter Konfig nicht vollständig eingerichtet")
     data = usenet_config.load()
@@ -79,17 +84,24 @@ def grab_release(candidate: dict, song: dict, progress=None) -> dict:
         nzo_id,
         progress=progress,
     )
-    note("Download abgeschlossen. Prüfe, ob die Datei in Navidrome ersetzt wurde …")
-    upgraded = wait_for_library_upgrade(song, progress=progress)
+    if expect_upgrade:
+        note("Download abgeschlossen. Prüfe, ob die Datei in Navidrome ersetzt wurde …")
+        upgraded = wait_for_library_upgrade(song, progress=progress)
+        navidrome_id = song.get("navidromeId") or song.get("id") or ""
+    else:
+        note("Download abgeschlossen. Warte auf den neuen Titel in Navidrome …")
+        upgraded = wait_for_library_song(song, progress=progress)
+        navidrome_id = upgraded.get("navidromeId") or upgraded.get("id") or ""
     return {
         "ok": True,
         "handedOff": False,
-        "replaced": True,
+        "replaced": bool(expect_upgrade),
         "nzoId": nzo_id,
         "category": category,
         "release": release,
         "title": upgraded.get("title") or song.get("title") or "",
-        "navidromeId": song.get("navidromeId") or song.get("id") or "",
+        "artist": upgraded.get("artist") or song.get("artist") or "",
+        "navidromeId": navidrome_id,
         "bitrate": int(upgraded.get("bitrate") or 0),
         "previousBitrate": int(song.get("bitrate") or 0),
         "suffix": upgraded.get("suffix") or "",
@@ -147,6 +159,44 @@ def library_upgraded(before: dict, after: dict) -> bool:
         or float(after.get("mtime") or 0) > float(before.get("mtime") or 0) + 1
     )
     return bool(file_changed and new_bitrate and old_bitrate and new_bitrate > old_bitrate)
+
+
+def wait_for_library_song(song: dict, progress=None, timeout: float = 600.0) -> dict:
+    from app.navidrome import match as nd_match
+    from app.navidrome.client import NavidromeClient
+
+    needle = {
+        "title": song.get("title") or "",
+        "artist": song.get("artist") or "",
+        "album": song.get("album") or "",
+    }
+    deadline = time.time() + timeout
+    last_scan = 0.0
+    while time.time() < deadline:
+        try:
+            with NavidromeClient() as client:
+                if time.time() - last_scan > 20:
+                    try:
+                        client.start_scan()
+                    except Exception as exc:
+                        logger.debug("Navidrome-Scan nach Usenet: {}", exc)
+                    last_scan = time.time()
+        except Exception as exc:
+            logger.debug("Navidrome nach Usenet nicht erreichbar: {}", exc)
+        found = nd_match.find_in_index(needle) or nd_match.find_live(needle)
+        if found and found.get("id"):
+            bitrate = int(found.get("bitrate") or found.get("bitRate") or 0)
+            if callable(progress):
+                progress(f"Titel in Navidrome · {bitrate} kbps" if bitrate else "Titel in Navidrome")
+            return {
+                **found,
+                "navidromeId": str(found.get("id") or ""),
+                "bitrate": bitrate,
+            }
+        if callable(progress):
+            progress("Download fertig. Warte auf den neuen Titel in Navidrome …")
+        time.sleep(4)
+    raise RuntimeError("SABnzbd ist fertig, aber der Titel ist in Navidrome noch nicht erschienen.")
 
 
 def wait_for_library_upgrade(song: dict, progress=None, timeout: float = 600.0) -> dict:

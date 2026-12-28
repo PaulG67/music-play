@@ -15,6 +15,8 @@ from app.navidrome import config as navidrome_config
 from app.navidrome import ids as nd_ids
 from app.navidrome import match as nd_match
 from app.navidrome.importer import import_track
+from app.usenet import config as usenet_config
+from app.usenet import download as usenet_download
 from app.ytm import client as ytm
 
 
@@ -111,17 +113,32 @@ def import_one(
     if not navidrome_config.configured():
         raise RuntimeError("Navidrome ist nicht konfiguriert")
 
-    ytm_track = _hydrate_youtube(track)
-    existing = nd_match.resolve(ytm_track)
+    artist = (track.get("artist") or "").strip()
+    title = (track.get("title") or "").strip()
+    album = (track.get("album") or "").strip()
+    lookup = {"artist": artist, "title": title, "album": album, "id": track.get("id") or track.get("videoId") or ""}
+    existing = nd_match.resolve(lookup) if title or lookup["id"] else None
     skipped = False
     navidrome_id = ""
+    video_id = str(lookup.get("id") or "")
     if existing and existing.get("id"):
         navidrome_id = str(existing["id"])
         skipped = True
+        artist = existing.get("artist") or artist
+        title = existing.get("title") or title
+    elif usenet_config.configured():
+        imported = _import_missing_via_usenet(artist, title, album)
+        navidrome_id = str(imported.get("navidromeId") or imported.get("id") or "")
+        artist = imported.get("artist") or artist
+        title = imported.get("title") or title
     else:
+        ytm_track = _hydrate_youtube(track)
         result = import_track(ytm_track)
         navidrome_id = str(result.get("navidromeId") or "")
         skipped = bool(result.get("skipped"))
+        artist = ytm_track.get("artist") or artist
+        title = ytm_track.get("title") or title
+        video_id = str(ytm_track.get("id") or video_id)
 
     used_playlist = ""
     if add_to_playlist and navidrome_id:
@@ -129,13 +146,36 @@ def import_one(
 
     return {
         "success": True,
-        "artist": ytm_track.get("artist") or track.get("artist") or "",
-        "title": ytm_track.get("title") or track.get("title") or "",
+        "artist": artist,
+        "title": title,
         "navidromeId": navidrome_id,
         "skipped": skipped,
         "playlistId": used_playlist,
-        "videoId": ytm_track.get("id") or "",
+        "videoId": video_id,
     }
+
+
+def _import_missing_via_usenet(artist: str, title: str, album: str = "") -> dict:
+    if not title:
+        raise RuntimeError("Titel fehlt")
+    logger.info("Hub: suche Usenet-Single für {} – {}", artist, title)
+    items = usenet_download.search_song(artist, title, album, singles_only=True)
+    if not items:
+        raise RuntimeError(
+            f"Kein Usenet-Single für {artist} – {title} gefunden. "
+            "Es wird keine ganze CD geladen."
+        )
+    best = items[0]
+    candidate = {
+        "nzbUrl": best.get("nzb_url") or best.get("nzbUrl") or "",
+        "release": best.get("title") or title,
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "match": best,
+    }
+    song = {"artist": artist, "title": title, "album": album}
+    return usenet_download.grab_release(candidate, song, expect_upgrade=False)
 
 
 def _local_playlist_id(playlist_id: str) -> int | None:
