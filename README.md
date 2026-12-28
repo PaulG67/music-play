@@ -246,6 +246,11 @@ Music Play übergibt das NZB mit dieser Kategorie an SABnzbd und prüft danach, 
 Download fertig ist. Anschliessend prüft es, ob die Datei in Navidrome ersetzt wurde und
 die neue Qualität vorhanden ist. Den Import selbst macht die andere App.
 
+Fehlende Titel aus Hub, Shazam und dem iPhone-Kurzbefehl kommen ebenfalls von Usenet,
+sobald Indexer und SABnzbd eingerichtet sind. Zuerst sucht die App ein Single in hoher
+Qualität. Nur wenn keines da ist, lädt sie das ganze Album. Danach wartet sie, bis der
+Titel in Navidrome erscheint, und legt ihn in die gewählte Playlist.
+
 ### Sync (Playlists)
 
 Unter **Sync** wählst du, welche Playlists von Music Play, Navidrome und Jellyfin unter

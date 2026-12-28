@@ -155,15 +155,34 @@ def import_one(
     }
 
 
+def _album_name_for_track(artist: str, title: str, album: str = "") -> str:
+    known = (album or "").strip()
+    if known:
+        return known
+    try:
+        ytm_track = find_youtube_track(artist, title, album)
+    except Exception as exc:
+        logger.debug("Hub: Albumname über YouTube Music nicht gefunden: {}", exc)
+        return ""
+    return str(ytm_track.get("album") or "").strip()
+
+
 def _import_missing_via_usenet(artist: str, title: str, album: str = "") -> dict:
     if not title:
         raise RuntimeError("Titel fehlt")
     logger.info("Hub: suche Usenet-Single für {} – {}", artist, title)
     items = usenet_download.search_song(artist, title, album, singles_only=True)
+    release_kind = "single"
+    if not items:
+        album_name = _album_name_for_track(artist, title, album)
+        if album_name:
+            logger.info("Hub: kein Single, suche Usenet-Album {} – {}", artist, album_name)
+            items = usenet_download.search_album(artist, album_name)
+            album = album or album_name
+            release_kind = "album"
     if not items:
         raise RuntimeError(
-            f"Kein Usenet-Single für {artist} – {title} gefunden. "
-            "Es wird keine ganze CD geladen."
+            f"Kein Usenet-Single und kein Album für {artist} – {title} gefunden."
         )
     best = items[0]
     candidate = {
@@ -173,6 +192,7 @@ def _import_missing_via_usenet(artist: str, title: str, album: str = "") -> dict
         "artist": artist,
         "album": album,
         "match": best,
+        "kind": release_kind,
     }
     song = {"artist": artist, "title": title, "album": album}
     return usenet_download.grab_release(candidate, song, expect_upgrade=False)

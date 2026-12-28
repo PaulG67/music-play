@@ -57,6 +57,8 @@ class UsenetParseTests(unittest.TestCase):
         item = {"title": "Daft Punk - Discovery FLAC", "artist": "Daft Punk", "album": "Discovery"}
         self.assertTrue(newznab.music_item_matches_artist(item, "Daft Punk"))
         self.assertTrue(newznab.music_item_matches_track(item, "Aerodynamic", "Discovery"))
+        self.assertTrue(newznab.music_item_matches_album(item, "Discovery"))
+        self.assertFalse(newznab.music_item_matches_album(item, "Homework"))
 
 
 class UsenetGrabTests(unittest.TestCase):
@@ -125,6 +127,47 @@ class UsenetGrabTests(unittest.TestCase):
             found = usenet_download.search_song("Daft Punk", "Aerodynamic", singles_only=True)
         self.assertEqual(len(found), 1)
         self.assertIn("SINGLE", found[0]["title"])
+
+    def test_search_album_prefers_flac_album_release(self) -> None:
+        items = [
+            {
+                "title": "Daft Punk - Discovery MP3",
+                "artist": "Daft Punk",
+                "album": "Discovery",
+                "track": "",
+                "nzb_url": "https://indexer.test/album-mp3",
+                "grabs": 40,
+            },
+            {
+                "title": "Daft Punk - Discovery FLAC",
+                "artist": "Daft Punk",
+                "album": "Discovery",
+                "track": "",
+                "nzb_url": "https://indexer.test/album-flac",
+                "grabs": 8,
+            },
+            {
+                "title": "Daft Punk - Homework FLAC",
+                "artist": "Daft Punk",
+                "album": "Homework",
+                "track": "",
+                "nzb_url": "https://indexer.test/other-album",
+                "grabs": 90,
+            },
+        ]
+        with (
+            patch("app.usenet.download.usenet_config.indexer_ready", return_value=True),
+            patch(
+                "app.usenet.download.usenet_config.load",
+                return_value={"indexer_url": "https://indexer.test", "indexer_api_key": "idx"},
+            ),
+            patch("app.usenet.download._caps", return_value={}),
+            patch("app.usenet.download.newznab.search_music", return_value={"items": items}),
+        ):
+            found = usenet_download.search_album("Daft Punk", "Discovery")
+        self.assertEqual(len(found), 2)
+        self.assertIn("FLAC", found[0]["title"])
+        self.assertTrue(all("Discovery" in item["album"] for item in found))
 
     def test_grab_new_song_waits_for_library_title(self) -> None:
         candidate = {

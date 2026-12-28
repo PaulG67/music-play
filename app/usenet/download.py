@@ -48,6 +48,29 @@ def search_song(artist: str, title: str, album: str = "", *, singles_only: bool 
     return ranked[:12]
 
 
+def search_album(artist: str, album: str) -> list[dict]:
+    if not usenet_config.indexer_ready() or not (artist or "").strip() or not (album or "").strip():
+        return []
+    data = usenet_config.load()
+    caps = _caps(data["indexer_url"], data["indexer_api_key"])
+    found = newznab.search_music(
+        data["indexer_url"],
+        data["indexer_api_key"],
+        caps,
+        artist=artist,
+        track="",
+        album=album,
+        limit=40,
+    )
+    items = [
+        item
+        for item in found.get("items") or []
+        if newznab.music_item_matches_artist(item, artist) and newznab.music_item_matches_album(item, album)
+    ]
+    items.sort(key=_album_rank, reverse=True)
+    return items[:12]
+
+
 def grab_release(candidate: dict, song: dict, progress=None, *, expect_upgrade: bool = True) -> dict:
     if not usenet_config.configured():
         raise RuntimeError("Usenet und SABnzbd sind unter Konfig nicht vollständig eingerichtet")
@@ -161,7 +184,7 @@ def library_upgraded(before: dict, after: dict) -> bool:
     return bool(file_changed and new_bitrate and old_bitrate and new_bitrate > old_bitrate)
 
 
-def wait_for_library_song(song: dict, progress=None, timeout: float = 600.0) -> dict:
+def wait_for_library_song(song: dict, progress=None, timeout: float = 900.0) -> dict:
     from app.navidrome import match as nd_match
     from app.navidrome.client import NavidromeClient
 
@@ -270,3 +293,11 @@ def _release_rank(item: dict) -> tuple:
     single = 1 if newznab.music_item_is_single(item, str(item.get("track") or "")) or "single" in text else 0
     grabs = int(item.get("grabs") or 0)
     return (lossless, single, grabs)
+
+
+def _album_rank(item: dict) -> tuple:
+    title = str(item.get("title") or "")
+    text = title.casefold()
+    lossless = 1 if any(token in text for token in ("flac", "lossless", "alac", "wav")) else 0
+    grabs = int(item.get("grabs") or 0)
+    return (lossless, grabs)

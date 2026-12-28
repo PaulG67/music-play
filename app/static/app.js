@@ -2954,7 +2954,7 @@
       [
         element("div", { class: "settings-form" }, [
           labeledSelect("hub-playlist", "Ziel-Playlist", choices, selected, {
-            hint: "Shazam-Treffer vom Kurzbefehl landen in dieser Playlist.",
+            hint: "Shazam-Treffer landen in dieser Playlist. Fehlende Titel kommen von Usenet: zuerst als Single, sonst das ganze Album. FLAC hat Vorrang.",
             onchange: toggleHubPlaylistNew,
           }),
           element("div", { id: "hub-playlist-new-wrap", hidden: selected === "__new__" ? null : "hidden" }, [

@@ -356,6 +356,19 @@ def music_item_matches_artist(item: dict[str, Any], artist: str) -> bool:
     return bool((wanted and wanted in blob) or (primary and primary in blob))
 
 
+def music_item_matches_album(item: dict[str, Any], album: str) -> bool:
+    wanted = _fold_music(album)
+    if not wanted:
+        return False
+    item_album = _fold_music(str(item.get("album") or ""))
+    if item_album and (wanted in item_album or item_album in wanted):
+        return True
+    blob = _fold_music(
+        " ".join(str(item.get(key) or "") for key in ("title", "artist", "album", "track", "booktitle"))
+    )
+    return wanted in blob
+
+
 def music_item_matches_track(item: dict[str, Any], track: str, album: str = "") -> bool:
     wanted = _fold_music(track)
     if not wanted:
