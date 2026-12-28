@@ -12,7 +12,7 @@ from app.hub import jobs as hub_jobs
 from app.hub import parse as hub_parse
 from app.hub import shortcut as hub_shortcut
 from app.hub.auth import require_hub_access, unauthorized_json
-from app.hub.service import start_import
+from app.hub.service import playlist_choices, start_import
 from app.navidrome import config as navidrome_config
 
 router = APIRouter(prefix="/api", tags=["hub"])
@@ -203,6 +203,7 @@ async def hub_status(request: Request):
         **hub_config.public_view(),
         "navidromeConfigured": navidrome_config.configured(),
         "jobs": [hub_jobs.snapshot(item) for item in hub_jobs.list_jobs()],
+        "playlists": await playlist_choices(),
         "shortcutName": hub_shortcut.SHORTCUT_NAME,
         "tracksUrl": f"{_public_origin(request)}/api/tracks",
     }

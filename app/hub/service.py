@@ -5,11 +5,14 @@ from __future__ import annotations
 import threading
 
 from app.core.logging import logger
+from app.db import repo
+from app.db.database import session_scope
 from app.hub import config as hub_config
 from app.hub import jobs as hub_jobs
 from app.hub import parse as hub_parse
 from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
+from app.navidrome import ids as nd_ids
 from app.navidrome import match as nd_match
 from app.navidrome.importer import import_track
 from app.ytm import client as ytm
@@ -78,6 +81,12 @@ def resolve_playlist_target(
         return False, "", ""
     if pid in {"library", "none"}:
         return False, "", ""
+    if from_shortcut:
+        settings = hub_config.load()
+        saved_id = (settings.get("default_playlist_id") or "").strip()
+        saved_name = (settings.get("default_playlist_name") or "").strip()
+        if saved_id or saved_name:
+            pid, name = saved_id, saved_name
     if not pid and not name:
         settings = hub_config.load()
         pid = settings.get("default_playlist_id") or ""
@@ -116,12 +125,7 @@ def import_one(
 
     used_playlist = ""
     if add_to_playlist and navidrome_id:
-        if playlist_name and not playlist_id:
-            created = navidrome.create_named_playlist(playlist_name, [navidrome_id])
-            used_playlist = created or ""
-        elif playlist_id:
-            navidrome.add_songs_to_playlist(playlist_id, [navidrome_id])
-            used_playlist = playlist_id
+        used_playlist = _add_imported_song(navidrome_id, playlist_id, playlist_name)
 
     return {
         "success": True,
@@ -132,6 +136,87 @@ def import_one(
         "playlistId": used_playlist,
         "videoId": ytm_track.get("id") or "",
     }
+
+
+def _local_playlist_id(playlist_id: str) -> int | None:
+    raw = (playlist_id or "").strip()
+    if not raw.startswith("local:"):
+        return None
+    number = raw[6:]
+    if number.isdigit():
+        return int(number)
+    return None
+
+
+def _append_local_playlist(playlist_id: int, navidrome_id: str) -> str:
+    track_id = nd_ids.wrap(navidrome_id)
+    with session_scope() as session:
+        playlist = repo.get_playlist(session, playlist_id)
+        if playlist is None:
+            raise RuntimeError("Playlist nicht gefunden")
+        existing = repo.playlist_track_ids(session, playlist_id)
+        if track_id not in existing and navidrome_id not in existing:
+            repo.append_playlist_tracks(session, playlist_id, [track_id])
+        remote = str(playlist.navidrome_id or "")
+        name = playlist.name or ""
+    if remote:
+        navidrome.add_songs_to_playlist(remote, [navidrome_id])
+    elif name:
+        created = navidrome.create_named_playlist(name, [navidrome_id])
+        if created:
+            with session_scope() as session:
+                repo.set_playlist_navidrome_id(session, playlist_id, created)
+            remote = created
+    return remote or f"local:{playlist_id}"
+
+
+def _add_imported_song(navidrome_id: str, playlist_id: str, playlist_name: str) -> str:
+    local_id = _local_playlist_id(playlist_id)
+    if local_id is not None:
+        return _append_local_playlist(local_id, navidrome_id)
+    if playlist_id:
+        raw = nd_ids.unwrap(playlist_id) or playlist_id
+        navidrome.add_songs_to_playlist(raw, [navidrome_id])
+        return raw
+    if playlist_name:
+        return navidrome.create_named_playlist(playlist_name, [navidrome_id]) or ""
+    return ""
+
+
+async def playlist_choices() -> list[dict]:
+    choices: list[dict] = []
+    seen_remote: set[str] = set()
+    with session_scope() as session:
+        for playlist in repo.list_playlists(session):
+            remote = str(playlist.navidrome_id or "").strip()
+            if remote:
+                seen_remote.add(remote)
+            choices.append(
+                {
+                    "id": f"local:{playlist.id}",
+                    "name": playlist.name or "Playlist",
+                    "source": "local",
+                    "navidromeId": remote,
+                }
+            )
+    if navidrome_config.configured():
+        catalog = await navidrome.playlist_catalog()
+        for raw in catalog.get("playlists") or []:
+            remote = str(raw.get("navidromeId") or nd_ids.unwrap(raw.get("id")) or "").strip()
+            name = str(raw.get("name") or "").strip()
+            if not remote or not name or remote in seen_remote:
+                continue
+            seen_remote.add(remote)
+            choices.append(
+                {
+                    "id": remote,
+                    "name": name,
+                    "source": "navidrome",
+                    "navidromeId": remote,
+                }
+            )
+    choices.sort(key=lambda item: ((item.get("name") or "").casefold(), item.get("source") or ""))
+    return choices
 
 
 def start_import(

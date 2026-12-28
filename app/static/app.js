@@ -2395,6 +2395,7 @@
             value: choice.value,
             selected: selected === choice.value ? "selected" : null,
             text: choice.label,
+            "data-name": choice.name || choice.label,
           })
         )
       ),
@@ -2829,9 +2830,27 @@
   const SHAZAM_SHORTCUT_NAME = "Add 2 MusikPlay";
   const SHAZAM_SHORTCUT_FILE = "Add 2 MusikPlay.shortcut";
 
+  function hubPlaylistSelection() {
+    const select = $("hub-playlist");
+    const value = (select && select.value) || "";
+    if (value === "__new__") {
+      const name = (($("hub-playlist-new") && $("hub-playlist-new").value) || "").trim() || "Shazam";
+      return { default_playlist_id: "", default_playlist_name: name };
+    }
+    const option = select && select.selectedOptions && select.selectedOptions[0];
+    const name = ((option && (option.dataset.name || option.textContent)) || "").trim() || "Shazam";
+    return { default_playlist_id: value, default_playlist_name: name };
+  }
+
+  function toggleHubPlaylistNew() {
+    const wrap = $("hub-playlist-new-wrap");
+    const select = $("hub-playlist");
+    if (!wrap || !select) return;
+    wrap.hidden = select.value !== "__new__";
+  }
+
   async function saveShazamHubSettings() {
-    const name = ($("hub-playlist") && $("hub-playlist").value.trim()) || "";
-    await api("/api/hub", { method: "PUT", body: { default_playlist_name: name || "Shazam" } });
+    await api("/api/hub", { method: "PUT", body: hubPlaylistSelection() });
   }
 
   async function fetchShortcutFile() {
@@ -2913,18 +2932,38 @@
   function shazamSettings(hub) {
     const token = hub.shortcutToken || "";
     const shortcutUrl = hub.tracksUrl || `${location.origin}/api/tracks`;
+    const playlists = hub.playlists || [];
+    const savedId = hub.defaultPlaylistId || "";
+    const savedName = hub.defaultPlaylistName || "Shazam";
+    const choices = playlists.map((item) => ({
+      value: item.id,
+      label: item.source === "navidrome" ? `${item.name} · Navidrome` : item.name,
+      name: item.name,
+    }));
+    let selected = choices.some((item) => item.value === savedId) ? savedId : "";
+    if (!selected && savedName) {
+      const byName = choices.find((item) => (item.name || "").toLowerCase() === savedName.toLowerCase());
+      if (byName) selected = byName.value;
+    }
+    if (!selected) selected = "__new__";
+    choices.push({ value: "__new__", label: "Neue Playlist…", name: savedName });
     return configCard(
       "iPhone · Shazam",
       "Auf dem iPhone speichert der Button die Datei „Add 2 MusikPlay“. In Kurzbefehle öffnen — danach erscheint er in Shazam unter Senden an.",
       ICONS.phone,
       [
         element("div", { class: "settings-form" }, [
-          labeledInput("hub-playlist", "Ziel-Playlist", {
-            type: "text",
-            value: hub.defaultPlaylistName || "Shazam",
-            placeholder: "Shazam",
-            hint: "Neue Shazam-Treffer landen in dieser Playlist.",
+          labeledSelect("hub-playlist", "Ziel-Playlist", choices, selected, {
+            hint: "Shazam-Treffer vom Kurzbefehl landen in dieser Playlist.",
+            onchange: toggleHubPlaylistNew,
           }),
+          element("div", { id: "hub-playlist-new-wrap", hidden: selected === "__new__" ? null : "hidden" }, [
+            labeledInput("hub-playlist-new", "Name der neuen Playlist", {
+              type: "text",
+              value: selected === "__new__" ? savedName : "",
+              placeholder: "Shazam",
+            }),
+          ]),
           element("div", { class: "row-buttons" }, [
             element("button", {
               class: "chip solid",
