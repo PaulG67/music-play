@@ -397,6 +397,9 @@ class NavidromeClient:
             logger.debug("getPlaylist (Subsonic): {}", exc)
         return self._native_playlist(raw_id)
 
+    def get_playlist_native(self, playlist_id: str) -> dict | None:
+        return self._native_playlist(playlist_id)
+
     def _native_playlist(self, playlist_id: str) -> dict | None:
         playlist_id = nd_ids.unwrap(playlist_id) or playlist_id
         token = self.login_native()
@@ -407,13 +410,25 @@ class NavidromeClient:
             meta = self._http.get(f"{self.base}/api/playlist/{playlist_id}", headers=headers, timeout=30.0)
             meta.raise_for_status()
             raw = meta.json() or {}
-            tracks_resp = self._http.get(
-                f"{self.base}/api/playlist/{playlist_id}/tracks",
-                params={"_start": 0, "_end": 2000, "_sort": "id", "_order": "ASC"},
-                headers=headers,
-                timeout=30.0,
-            )
-            entries = tracks_resp.json() if tracks_resp.is_success else []
+            entries = []
+            start = 0
+            page = 100
+            while start < 5000:
+                tracks_resp = self._http.get(
+                    f"{self.base}/api/playlist/{playlist_id}/tracks",
+                    params={"_start": start, "_end": start + page, "_sort": "id", "_order": "ASC"},
+                    headers=headers,
+                    timeout=30.0,
+                )
+                if not tracks_resp.is_success:
+                    break
+                batch = tracks_resp.json()
+                if not isinstance(batch, list) or not batch:
+                    break
+                entries.extend(batch)
+                if len(batch) < page:
+                    break
+                start += page
         except (httpx.HTTPError, ValueError) as exc:
             logger.debug("Navidrome Playlist {} nativ nicht ladbar: {}", playlist_id, exc)
             return None

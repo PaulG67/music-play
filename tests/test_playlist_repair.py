@@ -130,6 +130,21 @@ class RepairRunTests(unittest.TestCase):
         self.assertEqual(summary["downloaded"], 0)
         self.assertEqual(replacements["missing-1"], "flac-1")
 
+    def test_playlist_tracks_read_native_list_with_missing_files(self) -> None:
+        client = unittest.mock.MagicMock()
+        client.get_playlist_native.return_value = {"tracks": [MISSING]}
+        client.get_playlist.return_value = {"tracks": [FLAC]}
+        with (
+            patch.object(repair_service, "NavidromeClient") as client_cls,
+            patch.object(repair_service.nd_match, "indexed_by_id", return_value=MISSING),
+        ):
+            client_cls.return_value.__enter__.return_value = client
+            tracks = repair_service._playlist_tracks("pl-2026")
+        client.get_playlist_native.assert_called_once_with("pl-2026")
+        client.get_playlist.assert_not_called()
+        self.assertTrue(tracks[0]["missing"])
+        self.assertEqual(tracks[0]["navidromeId"], "missing-1")
+
     def test_scan_uses_raw_navidrome_playlist_id(self) -> None:
         seen = []
 

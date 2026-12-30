@@ -156,7 +156,8 @@ def _merge_track(track: dict) -> dict:
 
 def _playlist_tracks(playlist_id: str) -> list[dict]:
     with NavidromeClient() as client:
-        playlist = client.get_playlist(playlist_id) or {}
+        # Subsonic getPlaylist hides missing files. The native list is what Navidrome itself shows.
+        playlist = client.get_playlist_native(playlist_id) or client.get_playlist(playlist_id) or {}
     return [_merge_track(track) for track in playlist.get("tracks") or []]
 
 
