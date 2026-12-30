@@ -482,8 +482,11 @@ class NavidromeClient:
 
     def create_playlist(self, name: str, song_ids: list[str], playlist_id: str | None = None) -> str | None:
         form = dict(self._auth_params())
-        if playlist_id:
-            form["id"] = nd_ids.unwrap(playlist_id) or playlist_id
+        raw_playlist_id = (nd_ids.unwrap(playlist_id) or playlist_id) if playlist_id else ""
+        if raw_playlist_id:
+            # Subsonic updates an existing playlist only via playlistId. `id` is ignored
+            # and Navidrome then creates a second playlist with the same name.
+            form["playlistId"] = raw_playlist_id
         form["name"] = name
         ids = []
         for song_id in song_ids:
@@ -504,7 +507,10 @@ class NavidromeClient:
             error = body.get("error") or {}
             raise NavidromeError(error.get("message") or "Playlist fehlgeschlagen")
         created = body.get("playlist") or {}
-        return str(created.get("id") or playlist_id or "")
+        saved_id = str(created.get("id") or raw_playlist_id or "")
+        if raw_playlist_id and saved_id and saved_id != raw_playlist_id:
+            raise NavidromeError("Playlist wurde neu angelegt statt aktualisiert")
+        return saved_id or None
 
     def delete_playlist(self, playlist_id: str) -> None:
         raw_id = nd_ids.unwrap(playlist_id) or playlist_id

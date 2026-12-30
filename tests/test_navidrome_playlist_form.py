@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app.navidrome.client import NavidromeClient, map_song
+from app.navidrome.client import NavidromeClient, NavidromeError, map_song
 from app.navidrome import bridge
 
 
@@ -79,7 +79,25 @@ class CreatePlaylistFormTests(unittest.TestCase):
         finally:
             client.close()
 
-        self.assertEqual(captured["data"]["id"], "pl-1")
+        self.assertEqual(captured["data"]["playlistId"], "pl-1")
+        self.assertNotIn("id", captured["data"])
+
+    def test_create_playlist_rejects_new_id_when_updating(self) -> None:
+        client = NavidromeClient(
+            {"url": "http://navidrome.test", "username": "paul", "password": "secret"}
+        )
+
+        def fake_post(url, data=None):
+            return _FakeResponse(
+                {"subsonic-response": {"status": "ok", "playlist": {"id": "pl-new"}}}
+            )
+
+        client._http.post = fake_post  # type: ignore[method-assign]
+        try:
+            with self.assertRaises(NavidromeError):
+                client.create_playlist("1 Slow", ["song-a"], playlist_id="pl-1")
+        finally:
+            client.close()
 
     def test_named_playlist_reuses_existing_shazam_list(self) -> None:
         with (
