@@ -17,10 +17,14 @@
     index: -1,
     shuffle: false,
     repeat: "off",
+    upcoming: -1,
 
     elements: [],
     active: 0,
     crossfading: false,
+    switching: false,
+    lastMediaTime: 0,
+    manualSeekUntil: 0,
 
     audioCtx: null,
     sources: [],
@@ -61,12 +65,31 @@
 
     init(elements) {
       this.elements = elements;
+      this.claimPlaybackSession();
       elements.forEach((element, position) => {
         element.preload = "auto";
-        element.addEventListener("timeupdate", () => this.onTimeUpdate(position));
+        element.setAttribute("playsinline", "");
+        element.setAttribute("webkit-playsinline", "");
+        element.addEventListener("timeupdate", () => {
+          this.onLoopWrap(position);
+          this.onTimeUpdate(position);
+        });
+        element.addEventListener("seeking", () => this.onLoopWrap(position));
         element.addEventListener("ended", () => this.onEnded(position));
         element.addEventListener("play", () => position === this.active && this.emit("state", true));
-        element.addEventListener("pause", () => position === this.active && this.emit("state", false));
+        element.addEventListener("playing", () => {
+          if (position !== this.active) return;
+          this.resumeGraph();
+          this.bindMediaSessionActions();
+          this.setPlaybackState("playing");
+        });
+        element.addEventListener("pause", () => {
+          if (this.switching) return;
+          if (position === this.active) {
+            this.setPlaybackState("paused");
+            this.emit("state", false);
+          }
+        });
         element.addEventListener("error", () => {
           if (position !== this.active || !element.src) return;
           if (element.error && element.error.code === 1) return;
@@ -76,9 +99,32 @@
 
       window.addEventListener("pagehide", () => this.flushScrobble(true));
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "hidden") this.flushScrobble(true);
+        if (document.visibilityState === "hidden") {
+          this.flushScrobble(true);
+          return;
+        }
+        this.resumeGraph();
+        const element = this.el();
+        if (this.current() && element && element.paused && this.wasPlayingBeforeHide) {
+          element.play().catch((error) => this.playError(error));
+        }
       });
       this.applyOutput();
+    },
+
+    claimPlaybackSession() {
+      try {
+        if (navigator.audioSession) navigator.audioSession.type = "playback";
+      } catch (error) {
+        /* Safari without Audio Session API */
+      }
+    },
+
+    isAppleMobile() {
+      return (
+        /iP(hone|ad|od)/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+      );
     },
 
     el(offset = 0) {
@@ -247,14 +293,60 @@
 
     // ------------------------------------------------------------ playback
 
+    streamUrl(track) {
+      return `/api/stream/${encodeURIComponent(track.id)}`;
+    },
+
     load(element, track) {
       const id = track && track.id;
       if (!id) {
         this.emit("error", "Titel konnte nicht geladen werden");
         return;
       }
-      element.src = `/api/stream/${encodeURIComponent(id)}`;
+      element.src = this.streamUrl(track);
+      element.dataset.trackId = String(id);
       element.load();
+    },
+
+    shouldLoop() {
+      if (this.repeat === "one") return true;
+      const duration = this.duration();
+      if (duration && duration < 4) return false;
+      return this.peekNextIndex() >= 0;
+    },
+
+    isLoopWrap(from, to, duration) {
+      if (!Number.isFinite(duration) || duration < 4) return false;
+      return from >= Math.max(3, duration - 8) && to < 1.5 && from - to > 2;
+    },
+
+    onLoopWrap(position) {
+      if (position !== this.active || this.crossfading || this.switching) return;
+      const element = this.el();
+      if (!element.loop) return;
+      if (Date.now() < this.manualSeekUntil) return;
+      if (!this.isLoopWrap(this.lastMediaTime, element.currentTime, element.duration)) return;
+      this.lastMediaTime = element.currentTime;
+      if (this.repeat === "one") return;
+      this.next(true);
+    },
+
+    preloadNext() {
+      const idle = this.el(1);
+      const target = this.peekNextIndex();
+      if (target < 0) {
+        idle.pause();
+        idle.removeAttribute("src");
+        idle.dataset.trackId = "";
+        return;
+      }
+      const track = this.queue[target];
+      if (!track || !track.id) return;
+      if (idle.dataset.trackId === String(track.id) && idle.getAttribute("src")) return;
+      idle.preload = "auto";
+      idle.src = this.streamUrl(track);
+      idle.dataset.trackId = String(track.id);
+      idle.load();
     },
 
     playError(error) {
@@ -270,12 +362,15 @@
       this.flushScrobble();
       this.queue = tracks.slice();
       this.index = position;
+      this.upcoming = -1;
       this.startCurrent();
     },
 
     enqueueNext(track) {
       this.queue.splice(this.index + 1, 0, track);
+      this.upcoming = -1;
       this.emit("queue", this.queue);
+      this.preloadNext();
     },
 
     startCurrent() {
@@ -295,34 +390,44 @@
       this.setGain((this.active + 1) % 2, 0, 0.01);
 
       const element = this.el();
+      this.switching = true;
+      this.wasPlayingBeforeHide = true;
+      element.pause();
       this.elements.forEach((other) => {
-        if (other !== element) {
-          other.pause();
-          other.removeAttribute("src");
-        }
+        if (other !== element) other.pause();
       });
 
+      this.lastMediaTime = 0;
       this.load(element, track);
+      element.loop = this.shouldLoop();
       this.applyOutput();
-      element.play().catch((error) => this.playError(error));
+      element
+        .play()
+        .catch((error) => this.playError(error))
+        .finally(() => {
+          this.switching = false;
+        });
 
       this.emit("track", track);
       this.loadSegments(track);
       this.updateMediaSession(track);
+      this.preloadNext();
     },
 
     toggle() {
       if (!this.current()) return;
       const element = this.el();
       if (element.paused) {
+        this.wasPlayingBeforeHide = true;
         this.resumeGraph();
         element.play().catch((error) => this.playError(error));
       } else {
+        this.wasPlayingBeforeHide = false;
         element.pause();
       }
     },
 
-    nextIndex() {
+    computeNextIndex() {
       if (this.shuffle && this.queue.length > 1) {
         let candidate = this.index;
         while (candidate === this.index) candidate = Math.floor(Math.random() * this.queue.length);
@@ -333,14 +438,33 @@
       return -1;
     },
 
+    peekNextIndex() {
+      if (this.shuffle && this.queue.length > 1) {
+        if (this.upcoming < 0 || this.upcoming === this.index || this.upcoming >= this.queue.length) {
+          this.upcoming = this.computeNextIndex();
+        }
+        return this.upcoming;
+      }
+      this.upcoming = this.computeNextIndex();
+      return this.upcoming;
+    },
+
+    nextIndex() {
+      const target = this.peekNextIndex();
+      this.upcoming = -1;
+      return target;
+    },
+
     next(auto) {
       if (auto && this.sleep.mode === "track") {
         this.clearSleepTimer();
+        this.el().loop = false;
         this.el().pause();
         this.emit("sleep", null);
         return;
       }
       if (auto && this.repeat === "one") {
+        this.manualSeekUntil = Date.now() + 800;
         this.el().currentTime = 0;
         this.el().play();
         return;
@@ -357,12 +481,15 @@
     previous() {
       const element = this.el();
       if (element.currentTime > 4) {
+        this.manualSeekUntil = Date.now() + 800;
         element.currentTime = 0;
+        this.lastMediaTime = 0;
         return;
       }
       if (this.index > 0) {
         this.flushScrobble();
         this.index -= 1;
+        this.upcoming = -1;
         this.startCurrent();
       }
     },
@@ -371,6 +498,7 @@
       if (position < 0 || position >= this.queue.length) return;
       this.flushScrobble();
       this.index = position;
+      this.upcoming = -1;
       this.startCurrent();
     },
 
@@ -382,7 +510,10 @@
 
     seek(seconds) {
       const element = this.el();
-      if (Number.isFinite(seconds)) element.currentTime = seconds;
+      if (!Number.isFinite(seconds)) return;
+      this.manualSeekUntil = Date.now() + 800;
+      element.currentTime = seconds;
+      this.lastMediaTime = seconds;
     },
 
     // ----------------------------------------------------------- crossfade
@@ -418,11 +549,15 @@
         this.flushScrobble();
         this.active = incoming;
         this.index = target;
+        this.upcoming = -1;
         this.crossfading = false;
+        this.lastMediaTime = this.el().currentTime || 0;
+        this.el().loop = this.shouldLoop();
         const track = this.current();
         this.emit("track", track);
         this.loadSegments(track);
         this.updateMediaSession(track);
+        this.preloadNext();
       }, seconds * 1000);
     },
 
@@ -439,10 +574,14 @@
         if (delta > 0 && delta < 2) this.listened += delta;
       }
       this.lastTick = element.currentTime;
+      this.lastMediaTime = element.currentTime;
+      if (this.audioCtx && this.audioCtx.state !== "running" && !element.paused) this.resumeGraph();
 
       for (const segment of this.segments) {
         if (element.currentTime >= segment.start && element.currentTime < segment.end - 0.5) {
+          this.manualSeekUntil = Date.now() + 800;
           element.currentTime = segment.end;
+          this.lastMediaTime = segment.end;
           this.emit("skip", segment);
           break;
         }
@@ -450,12 +589,16 @@
 
       if (
         this.settings.crossfade > 0 &&
+        document.visibilityState === "visible" &&
         !this.crossfading &&
         duration > this.settings.crossfade * 2 &&
         duration - element.currentTime <= this.settings.crossfade
       ) {
         this.beginCrossfade();
       }
+
+      if (!this.crossfading) this.preloadNext();
+      element.loop = this.shouldLoop();
 
       this.emit("time", { position: element.currentTime, duration });
       this.updatePositionState(element.currentTime, duration);
@@ -560,17 +703,37 @@
         artwork,
       });
 
+      this.bindMediaSessionActions();
+      this.setPlaybackState(this.isPlaying() ? "playing" : "paused");
+    },
+
+    bindMediaSessionActions() {
+      if (!("mediaSession" in navigator)) return;
       navigator.mediaSession.setActionHandler("play", () => this.toggle());
       navigator.mediaSession.setActionHandler("pause", () => this.toggle());
       navigator.mediaSession.setActionHandler("previoustrack", () => this.previous());
       navigator.mediaSession.setActionHandler("nexttrack", () => this.next(false));
       navigator.mediaSession.setActionHandler("seekto", (details) => this.seek(details.seekTime));
-      navigator.mediaSession.setActionHandler("seekbackward", () =>
-        this.seek(Math.max(0, this.el().currentTime - 10))
-      );
-      navigator.mediaSession.setActionHandler("seekforward", () =>
-        this.seek(Math.min(this.duration(), this.el().currentTime + 30))
-      );
+      if (this.isAppleMobile()) {
+        navigator.mediaSession.setActionHandler("seekbackward", null);
+        navigator.mediaSession.setActionHandler("seekforward", null);
+      } else {
+        navigator.mediaSession.setActionHandler("seekbackward", () =>
+          this.seek(Math.max(0, this.el().currentTime - 10))
+        );
+        navigator.mediaSession.setActionHandler("seekforward", () =>
+          this.seek(Math.min(this.duration(), this.el().currentTime + 30))
+        );
+      }
+    },
+
+    setPlaybackState(state) {
+      if (!("mediaSession" in navigator)) return;
+      try {
+        navigator.mediaSession.playbackState = state;
+      } catch (error) {
+        /* older Safari */
+      }
     },
 
     updatePositionState(position, duration) {
