@@ -46,6 +46,26 @@ class CreatePlaylistFormTests(unittest.TestCase):
         self.assertEqual(captured["data"]["songId"], ["song-a", "song-b"])
         self.assertEqual(captured["data"]["u"], "paul")
 
+    def test_create_playlist_unwraps_prefixed_playlist_id(self) -> None:
+        client = NavidromeClient(
+            {"url": "http://navidrome.test", "username": "paul", "password": "secret"}
+        )
+        captured: dict = {}
+
+        def fake_post(url, data=None):
+            captured["data"] = data
+            return _FakeResponse(
+                {"subsonic-response": {"status": "ok", "playlist": {"id": "pl-1"}}}
+            )
+
+        client._http.post = fake_post  # type: ignore[method-assign]
+        try:
+            client.create_playlist("2026", ["song-a"], playlist_id="nd:pl-1")
+        finally:
+            client.close()
+
+        self.assertEqual(captured["data"]["id"], "pl-1")
+
     def test_named_playlist_reuses_existing_shazam_list(self) -> None:
         with (
             patch.object(bridge.config, "configured", return_value=True),

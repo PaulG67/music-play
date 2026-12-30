@@ -3421,7 +3421,7 @@
     if (repair.error) return [element("p", { class: "muted", text: repair.error })];
     const items = repair.missing || [];
     if (!items.length) return [element("p", { class: "muted", text: "Keine fehlenden Playlist-Titel gefunden." })];
-    return items.slice(0, 12).map((item) =>
+    return items.map((item) =>
       element("div", { class: "hub-job" }, [
         element("div", {}, [
           element("strong", { text: [item.artist, item.title].filter(Boolean).join(" – ") || "Titel" }),
@@ -3577,7 +3577,13 @@
           else repairBox.replaceChildren(...repairJobs.map(hubJobRow));
         }
         const jobs = [...(latest.jobs || []), ...(latestRepair.jobs || [])];
+        const repairBusy = (latestRepair.jobs || []).some((job) => job.status === "queued" || job.status === "running");
+        if (repairBusy) state.repairWasBusy = true;
         if (jobs.some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
+        else if (state.repairWasBusy) {
+          state.repairWasBusy = false;
+          render(state.route, true);
+        }
       } catch (error) {
         /* ignore */
       }
@@ -3811,6 +3817,7 @@
                       });
                       const result = await api("/api/repair/run", { method: "POST", body: {} });
                       toast(result.message || "Prüfung gestartet");
+                      state.repairWasBusy = true;
                       refreshJobs();
                     } catch (error) {
                       toast(error.message);

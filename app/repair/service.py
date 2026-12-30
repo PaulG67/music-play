@@ -124,6 +124,11 @@ def _download_missing(track: dict, *, exclude_id: str = "") -> dict:
     return {**found, "navidromeId": found_id, "id": found_id}
 
 
+def playlist_id(playlist: dict | None) -> str:
+    raw = str((playlist or {}).get("navidromeId") or (playlist or {}).get("id") or "")
+    return nd_ids.unwrap(raw) or raw.removeprefix("nd:")
+
+
 def _navidrome_playlists() -> list[dict]:
     with NavidromeClient() as client:
         return client.playlists()
@@ -165,18 +170,18 @@ def scan_missing() -> list[dict]:
     nd_match.refresh_index()
     found: list[dict] = []
     for playlist in _navidrome_playlists():
-        playlist_id = str(playlist.get("id") or "")
+        current_playlist_id = playlist_id(playlist)
         name = str(playlist.get("name") or "")
-        if not playlist_id:
+        if not current_playlist_id:
             continue
-        for index, track in enumerate(_playlist_tracks(playlist_id), start=1):
+        for index, track in enumerate(_playlist_tracks(current_playlist_id), start=1):
             current_id = song_id(track)
             if not current_id or not file_missing(track):
                 continue
             found.append(
                 {
                     "backend": "navidrome",
-                    "playlistId": playlist_id,
+                    "playlistId": current_playlist_id,
                     "playlist": name,
                     "position": index,
                     "songId": current_id,
@@ -214,13 +219,16 @@ def scan_missing() -> list[dict]:
 def _relink_navidrome(replacements: dict[str, str]) -> int:
     changed = 0
     for playlist in _navidrome_playlists():
-        playlist_id = str(playlist.get("id") or "")
+        current_playlist_id = playlist_id(playlist)
         name = str(playlist.get("name") or "")
-        tracks = _playlist_tracks(playlist_id)
+        tracks = _playlist_tracks(current_playlist_id)
         song_ids = [song_id(track) for track in tracks]
         updated = [replacements.get(item, item) for item in song_ids]
         if updated != song_ids:
-            _replace_navidrome_playlist(playlist_id, name, updated)
+            _replace_navidrome_playlist(current_playlist_id, name, updated)
+            verified = [song_id(track) for track in _playlist_tracks(current_playlist_id)]
+            if any(item in replacements for item in verified):
+                raise RepairError(f"Playlist {name or current_playlist_id} enthält nach dem Speichern noch fehlende Titel.")
             changed += 1
     return changed
 

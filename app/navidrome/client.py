@@ -383,8 +383,12 @@ class NavidromeClient:
         return rows
 
     def get_playlist(self, playlist_id: str) -> dict | None:
+        raw_id = nd_ids.unwrap(playlist_id) or playlist_id
+        native = self._native_playlist(raw_id)
+        if native and native.get("tracks"):
+            return native
         try:
-            body = self._rest("getPlaylist", {"id": playlist_id})
+            body = self._rest("getPlaylist", {"id": raw_id})
             raw = body.get("playlist")
             if raw:
                 playlist = map_playlist(raw)
@@ -393,9 +397,10 @@ class NavidromeClient:
                 return playlist
         except NavidromeError as exc:
             logger.debug("getPlaylist (Subsonic): {}", exc)
-        return self._native_playlist(playlist_id)
+        return native
 
     def _native_playlist(self, playlist_id: str) -> dict | None:
+        playlist_id = nd_ids.unwrap(playlist_id) or playlist_id
         token = self.login_native()
         if not token:
             return None
@@ -465,7 +470,7 @@ class NavidromeClient:
     def create_playlist(self, name: str, song_ids: list[str], playlist_id: str | None = None) -> str | None:
         form = dict(self._auth_params())
         if playlist_id:
-            form["id"] = playlist_id
+            form["id"] = nd_ids.unwrap(playlist_id) or playlist_id
         form["name"] = name
         ids = []
         for song_id in song_ids:

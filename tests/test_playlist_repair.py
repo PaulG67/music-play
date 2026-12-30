@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 _ROOT = Path(tempfile.mkdtemp(prefix="music-play-repair-"))
 for _name, _subdir in (("CONFIG_DIR", "config"), ("CACHE_DIR", "cache"), ("LOG_DIR", "logs")):
@@ -124,6 +124,30 @@ class RepairRunTests(unittest.TestCase):
         self.assertEqual(summary["restored"], 1)
         self.assertEqual(summary["downloaded"], 0)
         self.assertEqual(replacements["missing-1"], "flac-1")
+
+    def test_scan_uses_raw_navidrome_playlist_id(self) -> None:
+        seen = []
+
+        def fake_tracks(current_id):
+            seen.append(current_id)
+            return [MISSING]
+
+        with (
+            patch.object(repair_service.navidrome_config, "configured", return_value=True),
+            patch.object(repair_service.nd_match, "refresh_index", return_value=1),
+            patch.object(
+                repair_service,
+                "_navidrome_playlists",
+                return_value=[{"id": "nd:pl-2026", "navidromeId": "pl-2026", "name": "2026"}],
+            ),
+            patch.object(repair_service, "_playlist_tracks", side_effect=fake_tracks),
+            patch.object(repair_service, "session_scope", return_value=MagicMock()),
+            patch.object(repair_service.repo, "list_playlists", return_value=[]),
+        ):
+            found = repair_service.scan_missing()
+        self.assertEqual(seen, ["pl-2026"])
+        self.assertEqual(found[0]["playlistId"], "pl-2026")
+        self.assertEqual(found[0]["title"], MISSING["title"])
 
     def test_downloads_when_no_playable_copy_exists(self) -> None:
         with (
