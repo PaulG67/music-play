@@ -87,6 +87,7 @@ def map_song(raw: dict, *, youtube_id: str | None = None) -> dict:
         "suffix": raw.get("suffix") or "",
         "bitrate": _as_int(raw.get("bitRate") or raw.get("bitrate")),
         "navidromeId": navidrome_id,
+        "missing": bool(raw.get("missing")),
         "inLibrary": True,
         "source": "navidrome" if not youtube_id else "both",
         "kind": "song",
@@ -613,6 +614,7 @@ class NavidromeClient:
                         "track": raw.get("trackNumber"),
                         "suffix": raw.get("suffix") or "",
                         "bitRate": raw.get("bitRate") or 0,
+                        "missing": bool(raw.get("missing")),
                     }
                 )
             if len(batch) < page:

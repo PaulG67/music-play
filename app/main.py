@@ -10,6 +10,7 @@ from fastapi.templating import Jinja2Templates
 from app.api import session as web_session
 from app.api.hub import alias_router as hub_alias_router
 from app.api.hub import router as hub_router
+from app.api.repair import router as repair_router
 from app.api.sync import router as sync_router
 from app.api.web import alias_router, router as web_router
 from app.core import auth_store
@@ -33,6 +34,7 @@ from app.db.database import init_db
 from app.navidrome import bridge as navidrome
 from app.navidrome import config as navidrome_config
 from app.navidrome import context as nd_context
+from app.repair import service as repair_service
 from app.sync import service as sync_service
 from app.subsonic import media
 from app.subsonic.router import router as subsonic_router
@@ -60,6 +62,7 @@ async def lifespan(_: FastAPI):
     finally:
         nd_context.reset(token)
     sync_service.start_background()
+    repair_service.start_background()
     yield
     await media.aclose()
 
@@ -94,6 +97,7 @@ app.include_router(hub_alias_router)
 app.include_router(web_router)
 app.include_router(hub_router)
 app.include_router(sync_router)
+app.include_router(repair_router)
 
 
 def _render_app(request: Request):

@@ -3406,6 +3406,35 @@
     return `Zuletzt abgeglichen: ${new Date(value * 1000).toLocaleString("de-CH")}`;
   }
 
+  function lastRepairLabel(ts, result) {
+    const value = Number(ts) || 0;
+    const summary = result || {};
+    const bits = [];
+    if (value) bits.push(`Zuletzt geprüft: ${new Date(value * 1000).toLocaleString("de-CH")}`);
+    if (summary.missing != null) {
+      bits.push(`${summary.missing} fehlend, ${summary.restored || 0} verknüpft, ${summary.downloaded || 0} geladen`);
+    }
+    return bits.join(" · ") || "Noch keine Prüfung.";
+  }
+
+  function repairMissingRows(repair) {
+    if (repair.error) return [element("p", { class: "muted", text: repair.error })];
+    const items = repair.missing || [];
+    if (!items.length) return [element("p", { class: "muted", text: "Keine fehlenden Playlist-Titel gefunden." })];
+    return items.slice(0, 12).map((item) =>
+      element("div", { class: "hub-job" }, [
+        element("div", {}, [
+          element("strong", { text: [item.artist, item.title].filter(Boolean).join(" – ") || "Titel" }),
+          element("p", {
+            class: "muted",
+            text: `${item.playlist || "Playlist"} · Nr. ${item.position || "?"}`,
+          }),
+        ]),
+        element("span", { class: "hub-job-err", text: "fehlt" }),
+      ])
+    );
+  }
+
   function unionPlaylistNames(catalog) {
     const map = new Map();
     for (const key of ["musicplay", "navidrome", "jellyfin"]) {
@@ -3514,9 +3543,10 @@
     const gen = renderGen;
     setTitle("Sync");
     loading(gen);
-    const [status, data] = await Promise.all([
+    const [status, data, repair] = await Promise.all([
       api("/api/status"),
       api("/api/sync"),
+      api("/api/repair").catch(() => ({ missing: [], jobs: [] })),
     ]);
     if (stale(gen)) return;
     state.status = status;
@@ -3530,12 +3560,23 @@
     const refreshJobs = async () => {
       if (stale(gen) || (state.route && state.route.name !== "sync" && state.route.name !== "hub")) return;
       try {
-        const latest = await api("/api/sync");
+        const [latest, latestRepair] = await Promise.all([
+          api("/api/sync"),
+          api("/api/repair?scan=0").catch(() => ({ jobs: [] })),
+        ]);
         const box = $("hub-jobs");
-        if (!box) return;
-        const jobs = latest.jobs || [];
-        if (!jobs.length) box.replaceChildren(element("p", { class: "muted", text: "Noch kein Sync in dieser Sitzung." }));
-        else box.replaceChildren(...jobs.map(hubJobRow));
+        if (box) {
+          const jobs = latest.jobs || [];
+          if (!jobs.length) box.replaceChildren(element("p", { class: "muted", text: "Noch kein Sync in dieser Sitzung." }));
+          else box.replaceChildren(...jobs.map(hubJobRow));
+        }
+        const repairBox = $("repair-jobs");
+        if (repairBox) {
+          const repairJobs = latestRepair.jobs || [];
+          if (!repairJobs.length) repairBox.replaceChildren(element("p", { class: "muted", text: "Noch keine Prüfung in dieser Sitzung." }));
+          else repairBox.replaceChildren(...repairJobs.map(hubJobRow));
+        }
+        const jobs = [...(latest.jobs || []), ...(latestRepair.jobs || [])];
         if (jobs.some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
       } catch (error) {
         /* ignore */
@@ -3721,6 +3762,70 @@
             ]),
           ]
         ),
+        configCard(
+          "Fehlende Playlist-Titel",
+          "Prüft alle Playlists. Fehlt die Datei, nimmt Music Play eine vorhandene Kopie oder lädt den Titel über Usenet nach. Der Abgleich selbst lädt nichts herunter.",
+          ICONS.hub,
+          [
+            element("div", { class: "settings-form" }, [
+              labeledSelect(
+                "repair-interval",
+                "Automatisch",
+                [
+                  { value: "0", label: "Nur manuell" },
+                  { value: "1440", label: "Täglich" },
+                  { value: "4320", label: "Alle 3 Tage" },
+                  { value: "10080", label: "Wöchentlich" },
+                  { value: "20160", label: "Alle 2 Wochen" },
+                ],
+                String(repair.intervalMinutes || 0),
+                { hint: lastRepairLabel(repair.lastRun, repair.lastResult) }
+              ),
+              element("div", { id: "repair-missing", class: "hub-jobs" }, repairMissingRows(repair)),
+              element("div", { class: "row-buttons" }, [
+                element("button", {
+                  class: "chip",
+                  type: "button",
+                  text: "Einstellungen speichern",
+                  onclick: async () => {
+                    try {
+                      await api("/api/repair", {
+                        method: "PUT",
+                        body: { intervalMinutes: Number($("repair-interval").value || 0) },
+                      });
+                      toast("Prüfung gespeichert");
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+                element("button", {
+                  class: "chip solid",
+                  type: "button",
+                  text: "Jetzt prüfen",
+                  onclick: async () => {
+                    try {
+                      await api("/api/repair", {
+                        method: "PUT",
+                        body: { intervalMinutes: Number($("repair-interval").value || 0) },
+                      });
+                      const result = await api("/api/repair/run", { method: "POST", body: {} });
+                      toast(result.message || "Prüfung gestartet");
+                      refreshJobs();
+                    } catch (error) {
+                      toast(error.message);
+                    }
+                  },
+                }),
+              ]),
+              element("div", { id: "repair-jobs", class: "hub-jobs" }, [
+                ...(repair.jobs || []).length
+                  ? (repair.jobs || []).map(hubJobRow)
+                  : [element("p", { class: "muted", text: "Noch keine Prüfung in dieser Sitzung." })],
+              ]),
+            ]),
+          ]
+        ),
         configCard("Letzte Syncs", "Jobs dieser Sitzung.", ICONS.info, [
           element("div", { id: "hub-jobs", class: "hub-jobs" }, [
             ...(data.jobs || []).length
@@ -3760,7 +3865,9 @@
       );
     }
     paintSourcePicks();
-    if ((data.jobs || []).some((job) => job.status === "queued" || job.status === "running")) setTimeout(refreshJobs, 2000);
+    if ([...(data.jobs || []), ...(repair.jobs || [])].some((job) => job.status === "queued" || job.status === "running")) {
+      setTimeout(refreshJobs, 2000);
+    }
   }
 
   async function renderSettings() {

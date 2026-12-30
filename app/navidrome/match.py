@@ -178,14 +178,18 @@ def _candidates_from_index(track: dict) -> list[dict]:
 
 def pick(track: dict, candidates: list[dict], *, artist_required: bool = True) -> dict | None:
     ranked = []
+    playable = []
     for candidate in candidates:
         points = score(track, candidate, artist_required=artist_required)
         if points:
             ranked.append((points, candidate))
-    if not ranked:
+            if not candidate.get("missing"):
+                playable.append((points, candidate))
+    pool = playable or ranked
+    if not pool:
         return None
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return ranked[0][1]
+    pool.sort(key=lambda item: item[0], reverse=True)
+    return pool[0][1]
 
 
 def find_in_index(track: dict) -> dict | None:

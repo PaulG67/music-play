@@ -206,8 +206,11 @@ def wait_for_library_song(song: dict, progress=None, timeout: float = 900.0) -> 
                     last_scan = time.time()
         except Exception as exc:
             logger.debug("Navidrome nach Usenet nicht erreichbar: {}", exc)
+        nd_match.refresh_index(force=True)
         found = nd_match.find_in_index(needle) or nd_match.find_live(needle)
-        if found and found.get("id"):
+        found_id = str((found or {}).get("navidromeId") or (found or {}).get("id") or "")
+        indexed = nd_match.indexed_by_id(found_id) if found_id else None
+        if found and found_id and not (indexed or found).get("missing"):
             bitrate = int(found.get("bitrate") or found.get("bitRate") or 0)
             if callable(progress):
                 progress(f"Titel in Navidrome · {bitrate} kbps" if bitrate else "Titel in Navidrome")
