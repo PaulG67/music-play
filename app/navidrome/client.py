@@ -63,7 +63,8 @@ def _cover_url(cover_id: str | None) -> str | None:
 
 
 def map_song(raw: dict, *, youtube_id: str | None = None) -> dict:
-    navidrome_id = str(raw.get("id") or "")
+    # Playlist tracks expose the row number as id and the library song as mediaFileId.
+    navidrome_id = str(raw.get("mediaFileId") or raw.get("id") or "")
     duration = raw.get("duration") or 0
     try:
         duration = int(duration)
@@ -384,9 +385,6 @@ class NavidromeClient:
 
     def get_playlist(self, playlist_id: str) -> dict | None:
         raw_id = nd_ids.unwrap(playlist_id) or playlist_id
-        native = self._native_playlist(raw_id)
-        if native and native.get("tracks"):
-            return native
         try:
             body = self._rest("getPlaylist", {"id": raw_id})
             raw = body.get("playlist")
@@ -397,7 +395,7 @@ class NavidromeClient:
                 return playlist
         except NavidromeError as exc:
             logger.debug("getPlaylist (Subsonic): {}", exc)
-        return native
+        return self._native_playlist(raw_id)
 
     def _native_playlist(self, playlist_id: str) -> dict | None:
         playlist_id = nd_ids.unwrap(playlist_id) or playlist_id

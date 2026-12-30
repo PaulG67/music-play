@@ -73,6 +73,11 @@ class RepairConfigTests(unittest.TestCase):
 
 
 class RepairMatchTests(unittest.TestCase):
+    def test_playlist_row_number_is_not_a_missing_song(self) -> None:
+        with patch.object(repair_service.nd_match, "indexed_by_id", return_value=None):
+            merged = repair_service._merge_track({"id": "53", "navidromeId": "53", "title": "Patient Zero"})
+        self.assertFalse(merged["missing"])
+
     def test_missing_flag_counts_as_missing(self) -> None:
         self.assertTrue(repair_service.file_missing(MISSING))
         self.assertFalse(repair_service.file_missing(FLAC))

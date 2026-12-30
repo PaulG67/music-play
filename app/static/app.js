@@ -3770,7 +3770,7 @@
         ),
         configCard(
           "Fehlende Playlist-Titel",
-          "Prüft alle Playlists. Fehlt die Datei, nimmt Music Play eine vorhandene Kopie oder lädt den Titel über Usenet nach. Der Abgleich selbst lädt nichts herunter.",
+          "Prüft alle Playlists. Fehlt die Datei, nimmt Music Play eine vorhandene Kopie oder lädt den Titel über Usenet nach. Vorhandene Titel bleiben unangetastet.",
           ICONS.hub,
           [
             element("div", { class: "settings-form" }, [

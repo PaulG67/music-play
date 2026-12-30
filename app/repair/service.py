@@ -141,7 +141,8 @@ def _merge_track(track: dict) -> dict:
     merged["navidromeId"] = current_id
     merged["id"] = current_id
     if not indexed:
-        merged["missing"] = True
+        # A bare row number is a playlist position, not a library song.
+        merged["missing"] = not current_id.isdigit()
     else:
         merged["missing"] = bool((track or {}).get("missing") or indexed.get("missing"))
         if not merged.get("path"):

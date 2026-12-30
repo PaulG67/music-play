@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
-from app.navidrome.client import NavidromeClient
+from app.navidrome.client import NavidromeClient, map_song
 from app.navidrome import bridge
 
 
@@ -18,6 +18,21 @@ class _FakeResponse:
 
     def json(self) -> dict:
         return self._payload
+
+
+class PlaylistTrackIdTests(unittest.TestCase):
+    def test_playlist_track_uses_media_file_id(self) -> None:
+        mapped = map_song(
+            {
+                "id": "53",
+                "mediaFileId": "5SzTEpoYRxbgAErJc892Jd",
+                "title": "The Fate of Ophelia",
+                "artist": "Taylor Swift",
+                "missing": False,
+            }
+        )
+        self.assertEqual(mapped["navidromeId"], "5SzTEpoYRxbgAErJc892Jd")
+        self.assertFalse(mapped["missing"])
 
 
 class CreatePlaylistFormTests(unittest.TestCase):
