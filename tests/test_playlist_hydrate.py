@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,7 +33,7 @@ class PlaylistHydrateTests(unittest.TestCase):
             sync_config.CONFIG_FILE.unlink()
 
     def test_remember_song_makes_navidrome_track_visible(self) -> None:
-        song_id = f"song-moon-{self.id()}"
+        song_id = f"moon-{uuid.uuid4().hex[:12]}"
         with session_scope() as session:
             playlist = repo.create_playlist(session, "2026", [])
             session.flush()
@@ -49,7 +50,7 @@ class PlaylistHydrateTests(unittest.TestCase):
         self.assertEqual(visible[0]["artist"], "Mike Oldfield")
 
     def test_hydrate_playlist_loads_missing_navidrome_metadata(self) -> None:
-        song_id = f"song-hydrate-{self.id()}"
+        song_id = f"hydrate-{uuid.uuid4().hex[:12]}"
         with session_scope() as session:
             playlist = repo.create_playlist(session, "Hydrate", [f"nd:{song_id}"])
             session.flush()
@@ -73,7 +74,7 @@ class PlaylistHydrateTests(unittest.TestCase):
         client.get_song.assert_called_once_with(song_id)
 
     def test_apply_musicplay_hydrates_track_already_in_playlist(self) -> None:
-        song_id = f"song-keep-{self.id()}"
+        song_id = f"keep-{uuid.uuid4().hex[:12]}"
         with session_scope() as session:
             playlist = repo.create_playlist(session, "Mirror", [f"nd:{song_id}"])
             session.flush()
