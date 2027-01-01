@@ -15,6 +15,7 @@ from app.navidrome import config as navidrome_config
 from app.navidrome import ids as nd_ids
 from app.navidrome import match as nd_match
 from app.navidrome.importer import import_track
+from app.sync import service as sync_service
 from app.usenet import config as usenet_config
 from app.usenet import download as usenet_download
 from app.ytm import client as ytm
@@ -141,6 +142,14 @@ def import_one(
         video_id = str(ytm_track.get("id") or video_id)
 
     used_playlist = ""
+    if navidrome_id:
+        try:
+            navidrome.remember_song(
+                navidrome_id,
+                {"title": title, "artist": artist, "album": album},
+            )
+        except Exception as exc:
+            logger.debug("Lokale Titeldaten für {} nicht gespeichert: {}", navidrome_id, exc)
     if add_to_playlist and navidrome_id:
         used_playlist = _add_imported_song(navidrome_id, playlist_id, playlist_name)
 
@@ -209,7 +218,11 @@ def _local_playlist_id(playlist_id: str) -> int | None:
 
 
 def _append_local_playlist(playlist_id: int, navidrome_id: str) -> str:
-    track_id = nd_ids.wrap(navidrome_id)
+    try:
+        track_id = navidrome.remember_song(navidrome_id) or nd_ids.wrap(navidrome_id)
+    except Exception as exc:
+        logger.debug("Lokale Titeldaten für {} nicht gespeichert: {}", navidrome_id, exc)
+        track_id = nd_ids.wrap(navidrome_id)
     with session_scope() as session:
         playlist = repo.get_playlist(session, playlist_id)
         if playlist is None:
@@ -360,6 +373,14 @@ def start_import(
                 f"{len(results) - failed} importiert"
                 + (f", {failed} fehlgeschlagen" if failed else "")
             )
+            if add and failed < len(results):
+                sync_name = (current_name or name or "").strip() or navidrome.playlist_name(current_pid)
+                if sync_name:
+                    hub_jobs.update(job_id, message=f"Playlist {sync_name} wird abgeglichen")
+                    try:
+                        sync_service.sync_playlist_now(sync_name)
+                    except Exception as exc:
+                        logger.warning("Playlist-Abgleich nach Import fehlgeschlagen: {}", exc)
             hub_jobs.update(
                 job_id,
                 status=status,

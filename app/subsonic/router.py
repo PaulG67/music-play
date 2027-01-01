@@ -21,8 +21,10 @@ from fastapi.responses import Response
 from app.core.settings import APP_VERSION, settings
 from app.db import repo
 from app.db.database import session_scope
+from app.navidrome import bridge as navidrome
 from app.services import catalog
 from app.subsonic import media
+from app.sync import service as sync_service
 from app.subsonic.auth import authenticate
 from app.subsonic.entities import (
     LibraryContext,
@@ -180,7 +182,7 @@ async def _load_playlist(subsonic_id: str) -> tuple[dict, list[dict]] | None:
             if playlist is None:
                 return None
             summary = repo.playlist_summary(session, playlist)
-            tracks = repo.playlist_tracks(session, local_id)
+        tracks = navidrome.hydrate_playlist(local_id)
         return summary, tracks
 
     if kind == ids.YT_PLAYLIST:
@@ -717,6 +719,13 @@ async def h_update_playlist(request, p, user):
             repo.remove_playlist_indexes(session, playlist.id, remove_indexes)
         if to_add:
             repo.append_playlist_tracks(session, playlist.id, to_add)
+        playlist_name = playlist.name or ""
+
+    if to_add and playlist_name:
+        try:
+            sync_service.sync_playlist_now(playlist_name)
+        except Exception:
+            pass
 
     return {}
 

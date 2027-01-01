@@ -277,6 +277,80 @@ def _navidrome_song_ids(tracks: list[dict]) -> list[str]:
     return ids
 
 
+def remember_song(navidrome_id: str, song: dict | None = None) -> str:
+    """Store a Navidrome song in the local tracks table so playlists can show it."""
+    raw = nd_ids.unwrap(navidrome_id) or (navidrome_id or "").strip()
+    if not raw:
+        return ""
+    track_id = nd_ids.wrap(raw)
+    payload = dict(song or {})
+    with session_scope() as session:
+        existing = repo.get_track(session, track_id)
+    if existing and str(existing.get("title") or "").strip() and not str(payload.get("title") or "").strip():
+        return track_id
+    if not str(payload.get("title") or "").strip() and config.configured():
+        try:
+            with NavidromeClient() as client:
+                fetched = client.get_song(raw) or {}
+            payload = {**fetched, **{key: value for key, value in payload.items() if value not in (None, "", 0)}}
+        except Exception as exc:
+            logger.debug("Navidrome-Titel {} nicht geladen: {}", raw, exc)
+    payload["id"] = track_id
+    if str(payload.get("title") or "").strip() or str(payload.get("artist") or "").strip():
+        with session_scope() as session:
+            repo.upsert_track(session, payload)
+    return track_id
+
+
+def hydrate_track_ids(track_ids: list[str]) -> None:
+    wanted = [str(item) for item in track_ids if str(item).strip()]
+    if not wanted:
+        return
+    with session_scope() as session:
+        known = repo.get_tracks(session, wanted)
+    missing = [nd_ids.unwrap(track_id) for track_id in wanted if track_id not in known]
+    missing = [item for item in missing if item]
+    if not missing or not config.configured():
+        return
+    try:
+        with NavidromeClient() as client:
+            for raw in missing:
+                song = client.get_song(raw)
+                if song:
+                    remember_song(raw, song)
+    except Exception as exc:
+        logger.debug("Playlist-Titel konnten nicht nachgeladen werden: {}", exc)
+
+
+def hydrate_playlist(playlist_id: int) -> list[dict]:
+    with session_scope() as session:
+        ids = repo.playlist_track_ids(session, playlist_id)
+    hydrate_track_ids(ids)
+    with session_scope() as session:
+        return repo.playlist_tracks(session, playlist_id)
+
+
+def playlist_name(playlist_id: str) -> str:
+    raw = (playlist_id or "").strip()
+    if raw.startswith("local:"):
+        number = raw[6:]
+        if number.isdigit():
+            with session_scope() as session:
+                playlist = repo.get_playlist(session, int(number))
+                return str(playlist.name or "") if playlist else ""
+        return ""
+    remote = nd_ids.unwrap(raw) or raw
+    if not remote or not config.configured():
+        return ""
+    try:
+        with NavidromeClient() as client:
+            found = client.get_playlist(remote) or {}
+        return str(found.get("name") or "")
+    except Exception as exc:
+        logger.debug("Playlistname {} nicht lesbar: {}", remote, exc)
+        return ""
+
+
 def sync_playlist(playlist_id: int) -> str | None:
     if not config.configured():
         return None
@@ -286,7 +360,7 @@ def sync_playlist(playlist_id: int) -> str | None:
             return None
         name = playlist.name
         remote_id = playlist.navidrome_id
-        tracks = repo.playlist_tracks(session, playlist_id)
+    tracks = hydrate_playlist(playlist_id)
 
     song_ids = _navidrome_song_ids(tracks)
     with NavidromeClient() as client:

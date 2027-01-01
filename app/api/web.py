@@ -31,6 +31,7 @@ from app.navidrome import config as navidrome_config
 from app.navidrome import ids as nd_ids
 from app.navidrome.client import NavidromeError
 from app.hub import config as hub_config
+from app.sync import service as sync_service
 from app.oidc import config as oidc_config
 from app.oidc import flow as oidc_flow
 from app.subsonic import media
@@ -830,7 +831,7 @@ async def playlist(request: Request, playlist_id: int):
         if found is None:
             raise HTTPException(status_code=404, detail="Playlist nicht gefunden")
         summary = repo.playlist_summary(session, found)
-        tracks = repo.playlist_tracks(session, playlist_id)
+    tracks = await run_in_threadpool(navidrome.hydrate_playlist, playlist_id)
     return {**summary, "tracks": _decorate(tracks, "song")}
 
 
@@ -864,10 +865,16 @@ async def add_to_playlist(request: Request, playlist_id: int, payload: dict = Bo
             repo.replace_playlist_tracks(session, playlist_id, video_ids)
         else:
             repo.append_playlist_tracks(session, playlist_id, video_ids)
+        playlist_name = found.name if (found := repo.get_playlist(session, playlist_id)) else ""
     try:
         await run_in_threadpool(navidrome.sync_playlist, playlist_id)
     except Exception as exc:
         logger.debug("Playlist-Sync nach Navidrome: {}", exc)
+    if playlist_name:
+        try:
+            await run_in_threadpool(sync_service.sync_playlist_now, playlist_name)
+        except Exception as exc:
+            logger.debug("Playlist-Abgleich nach Hinzufügen: {}", exc)
     return {"ok": True}
 
 
@@ -1211,8 +1218,14 @@ async def add_navidrome_playlist_tracks(request: Request, playlist_id: str, payl
     song_ids = [str(item) for item in (payload.get("songIds") or []) if item]
     try:
         await run_in_threadpool(navidrome.add_songs_to_playlist, playlist_id, song_ids)
+        playlist_name = await run_in_threadpool(navidrome.playlist_name, playlist_id)
     except NavidromeError as exc:
         raise HTTPException(status_code=getattr(exc, "status_code", 502), detail=str(exc)) from exc
+    if playlist_name:
+        try:
+            await run_in_threadpool(sync_service.sync_playlist_now, playlist_name)
+        except Exception as exc:
+            logger.debug("Playlist-Abgleich nach Hinzufügen: {}", exc)
     return {"ok": True}
 
 

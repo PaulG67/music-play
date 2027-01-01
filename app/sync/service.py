@@ -88,8 +88,10 @@ def _tracks_musicplay(playlist_id: str) -> tuple[str, list[dict]]:
         playlist = repo.get_playlist(session, int(playlist_id))
         if playlist is None:
             raise SyncError("Music-Play-Playlist nicht gefunden")
-        tracks = repo.playlist_tracks(session, playlist.id)
-        return playlist.name, tracks
+        name = playlist.name
+        local_id = playlist.id
+    tracks = navidrome.hydrate_playlist(local_id)
+    return name, tracks
 
 
 def _tracks_navidrome(playlist_id: str) -> tuple[str, list[dict]]:
@@ -361,7 +363,7 @@ class _Matchers:
             with session_scope() as session:
                 by_id = {item["id"]: item for item in repo.library_tracks(session)}
                 for playlist in repo.list_playlists(session):
-                    for track in repo.playlist_tracks(session, playlist.id):
+                    for track in navidrome.hydrate_playlist(playlist.id):
                         by_id.setdefault(track["id"], track)
                 self._library = list(by_id.values())
         return self._library
@@ -448,6 +450,15 @@ def _remember_musicplay_track(track_id: str, sample: dict) -> None:
     with session_scope() as session:
         if repo.get_track(session, track_id):
             return
+    navidrome_id = str(sample.get("navidromeId") or nd_ids.unwrap(track_id) or "")
+    if navidrome_id:
+        navidrome.remember_song(navidrome_id, sample)
+        wrapped = nd_ids.wrap(navidrome_id)
+        if wrapped == track_id:
+            return
+    with session_scope() as session:
+        if repo.get_track(session, track_id):
+            return
         repo.upsert_track(
             session,
             {
@@ -527,9 +538,9 @@ def _load_group_state(group: dict[str, dict], backends: list[str]) -> tuple[dict
 
 def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], samples: dict[str, dict], matchers: _Matchers, removals: bool) -> dict:
     dest = _ensure_musicplay_playlist(name, playlist_id)
+    current_tracks = navidrome.hydrate_playlist(dest)
     with session_scope() as session:
         current_ids = repo.playlist_track_ids(session, dest)
-        current_tracks = repo.playlist_tracks(session, dest)
     key_by_id = {track["id"]: track_key(track) for track in current_tracks}
     have: dict[str, str] = {}
     for track in current_tracks:
@@ -560,11 +571,14 @@ def _apply_musicplay(name: str, playlist_id: str | None, desired: list[str], sam
             continue
         sample = samples.get(key) or {}
         found = matchers.musicplay(sample)
-        if not found or found in seen:
-            if not found:
-                missing += 1
+        if found:
+            _remember_musicplay_track(found, sample)
+        if not found:
+            missing += 1
             continue
-        _remember_musicplay_track(found, sample)
+        if found in seen:
+            present_keys.add(key)
+            continue
         ordered.append(found)
         seen.add(found)
         present_keys.add(key)
@@ -767,48 +781,17 @@ def start_mirror(
         raise
 
     def worker() -> None:
-        global _mirror_active
-        token = nd_context.bind(auth_store.navidrome_credentials(auth_store.username()))
-        matchers = _Matchers()
-        results = []
-        hub_jobs.update(job_id, status="running", message="Playlists werden abgeglichen")
         try:
-            data = catalog()
-            groups = _group_catalog(data, selected)
-            slugs = _selected_slugs(groups, wanted_names)
-            hub_jobs.update(job_id, total=max(len(slugs), 1))
-            if not slugs:
-                raise SyncError("Keine Playlists zum Abgleichen.")
-            for index, slug in enumerate(slugs, start=1):
-                display = _display_name(groups[slug], slug)
-                hub_jobs.update(job_id, current=index, message=f"{index}/{len(slugs)} · {display}")
-                try:
-                    results.append(
-                        mirror_one(
-                            name=display,
-                            group=groups[slug],
-                            backends=selected,
-                            matchers=matchers,
-                            removals=removals,
-                        )
-                    )
-                except Exception as exc:
-                    logger.warning("Playlist-Abgleich '{}' fehlgeschlagen: {}", display, exc)
-                    results.append({"success": False, "name": display, "error": str(exc)})
-            failed = sum(1 for item in results if not item.get("success"))
-            added = sum(int(item.get("added") or 0) for item in results)
-            removed = sum(int(item.get("removed") or 0) for item in results)
-            status = "error" if failed == len(results) else "done"
-            message = f"{len(results) - failed} Playlists, {added} ergänzt, {removed} entfernt"
-            if failed:
-                message += f", {failed} fehlgeschlagen"
-            hub_jobs.update(job_id, status=status, results=results, message=message, error=None if status == "done" else message)
-            sync_config.mark_mirror_run()
+            run_mirror(
+                backends=selected,
+                names=wanted_names,
+                propagate_removals=removals,
+                job_id=job_id,
+                already_locked=True,
+            )
         except Exception as exc:
-            hub_jobs.update(job_id, status="error", error=str(exc), message=str(exc), results=results)
+            hub_jobs.update(job_id, status="error", error=str(exc), message=str(exc))
         finally:
-            matchers.close()
-            nd_context.reset(token)
             with _mirror_lock:
                 _mirror_active = False
 
@@ -820,6 +803,123 @@ def start_mirror(
         "mode": "mirror",
         "message": "Abgleich gestartet. Änderungen an einer Stelle landen auf allen verbundenen Servern.",
     }
+
+
+def _playlist_selected(name: str, wanted_names: list[str] | None) -> bool:
+    names = [str(item) for item in (wanted_names or []) if str(item).strip()]
+    if not names or "all" in {item.strip().casefold() for item in names}:
+        return True
+    return playlist_slug(name) in {playlist_slug(item) for item in names}
+
+
+def run_mirror(
+    *,
+    backends: list[str] | None = None,
+    names: list[str] | None = None,
+    propagate_removals: bool | None = None,
+    job_id: str | None = None,
+    already_locked: bool = False,
+) -> dict:
+    global _mirror_active
+    cfg = sync_config.load().get("mirror") or {}
+    selected = available_backends(backends if backends is not None else cfg.get("backends"))
+    if len(selected) < 2:
+        raise SyncError("Mindestens zwei Server brauchen eine Verbindung (Music Play plus Navidrome oder Jellyfin).")
+    removals = bool(cfg.get("propagate_removals") if propagate_removals is None else propagate_removals)
+    wanted_names = [str(item) for item in (names if names is not None else cfg.get("playlists") or ["all"]) if str(item).strip()]
+    if not already_locked:
+        with _mirror_lock:
+            if _mirror_active:
+                raise SyncError("Ein Abgleich läuft bereits.")
+            _mirror_active = True
+    token = nd_context.bind(auth_store.navidrome_credentials(auth_store.username()))
+    matchers = _Matchers()
+    results = []
+    if job_id:
+        hub_jobs.update(job_id, status="running", message="Playlists werden abgeglichen")
+    try:
+        data = catalog()
+        groups = _group_catalog(data, selected)
+        slugs = _selected_slugs(groups, wanted_names)
+        if job_id:
+            hub_jobs.update(job_id, total=max(len(slugs), 1))
+        if not slugs:
+            raise SyncError("Keine Playlists zum Abgleichen.")
+        for index, slug in enumerate(slugs, start=1):
+            display = _display_name(groups[slug], slug)
+            if job_id:
+                hub_jobs.update(job_id, current=index, message=f"{index}/{len(slugs)} · {display}")
+            try:
+                results.append(
+                    mirror_one(
+                        name=display,
+                        group=groups[slug],
+                        backends=selected,
+                        matchers=matchers,
+                        removals=removals,
+                    )
+                )
+            except Exception as exc:
+                logger.warning("Playlist-Abgleich '{}' fehlgeschlagen: {}", display, exc)
+                results.append({"success": False, "name": display, "error": str(exc)})
+        failed = sum(1 for item in results if not item.get("success"))
+        added = sum(int(item.get("added") or 0) for item in results)
+        removed = sum(int(item.get("removed") or 0) for item in results)
+        status = "error" if failed == len(results) else "done"
+        message = f"{len(results) - failed} Playlists, {added} ergänzt, {removed} entfernt"
+        if failed:
+            message += f", {failed} fehlgeschlagen"
+        if job_id:
+            hub_jobs.update(job_id, status=status, results=results, message=message, error=None if status == "done" else message)
+        sync_config.mark_mirror_run()
+        return {"success": status == "done", "results": results, "message": message, "added": added, "removed": removed}
+    except Exception as exc:
+        if job_id:
+            hub_jobs.update(job_id, status="error", error=str(exc), message=str(exc), results=results)
+        raise
+    finally:
+        matchers.close()
+        nd_context.reset(token)
+        if not already_locked:
+            with _mirror_lock:
+                _mirror_active = False
+
+
+def sync_playlist_now(name: str) -> dict | None:
+    """Mirror one playlist immediately using the saved sync settings."""
+    display = (name or "").strip()
+    if not display:
+        return None
+    cfg = sync_config.load().get("mirror") or {}
+    selected = available_backends(cfg.get("backends"))
+    if len(selected) < 2:
+        return None
+    if not _playlist_selected(display, cfg.get("playlists") or ["all"]):
+        return None
+    deadline = time.time() + 90
+    while True:
+        with _mirror_lock:
+            busy = _mirror_active
+        if not busy:
+            break
+        if time.time() >= deadline:
+            logger.warning("Playlist-Abgleich für {} wartet zu lange auf den laufenden Sync", display)
+            return None
+        time.sleep(0.4)
+    try:
+        return run_mirror(
+            backends=selected,
+            names=[display],
+            propagate_removals=bool(cfg.get("propagate_removals")),
+        )
+    except SyncError as exc:
+        if "läuft bereits" in str(exc):
+            return sync_playlist_now(display)
+        logger.warning("Playlist-Abgleich für {} fehlgeschlagen: {}", display, exc)
+        return None
+    except Exception as exc:
+        logger.warning("Playlist-Abgleich für {} fehlgeschlagen: {}", display, exc)
+        return None
 
 
 def _tick_mirror() -> None:
