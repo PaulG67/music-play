@@ -60,11 +60,9 @@ def _action(identifier: str, params: dict) -> dict:
     }
 
 
-def workflow(*, tracks_url: str, playlist_name: str) -> dict:
-    token_uuid = "A1B2C3D4-1111-4111-8111-000000000001"
+def workflow(*, tracks_url: str, token: str, playlist_name: str) -> dict:
     text_uuid = "A1B2C3D4-1111-4111-8111-000000000002"
     response_uuid = "A1B2C3D4-1111-4111-8111-000000000003"
-    token_text = _output(token_uuid, "Token")
     shazam_text = _output(text_uuid, "Shazam-Text")
     playlist = (playlist_name or "").strip() or "Shazam"
     actions = [
@@ -75,14 +73,6 @@ def workflow(*, tracks_url: str, playlist_name: str) -> dict:
                     "Shazam → Senden an → Add 2 MusikPlay. "
                     "Sendet den erkannten Titel an Music Play."
                 )
-            },
-        ),
-        _action(
-            "gettext",
-            {
-                "UUID": token_uuid,
-                "CustomOutputName": "Token",
-                "WFTextActionText": "",
             },
         ),
         _action(
@@ -105,7 +95,7 @@ def workflow(*, tracks_url: str, playlist_name: str) -> dict:
                 "WFHTTPHeaders": _dictionary(
                     {
                         "Content-Type": _text("application/json"),
-                        "X-MediaSync-Token": _text(token_text),
+                        "X-MediaSync-Token": _text(token),
                     }
                 ),
                 "WFJSONValues": _dictionary(
@@ -134,15 +124,7 @@ def workflow(*, tracks_url: str, playlist_name: str) -> dict:
             "WFWorkflowIconStartColor": 4292093695,
             "WFWorkflowIconGlyphNumber": 59458,
         },
-        "WFWorkflowImportQuestions": [
-            {
-                "ActionIndex": 1,
-                "Category": "Parameter",
-                "DefaultValue": "",
-                "ParameterKey": "WFTextActionText",
-                "Text": "Token von Konfig → iPhone · Shazam einfügen",
-            }
-        ],
+        "WFWorkflowImportQuestions": [],
         "WFWorkflowTypes": ["ActionExtension", "NCWidget", "WatchKit"],
         "WFQuickActionSurfaces": [],
         "WFWorkflowHasOutputFallback": False,
@@ -167,19 +149,19 @@ def workflow(*, tracks_url: str, playlist_name: str) -> dict:
     }
 
 
-def shortcut_bytes(*, tracks_url: str, playlist_name: str) -> bytes:
-    return shortcut_plist(tracks_url=tracks_url, playlist_name=playlist_name)
+def shortcut_bytes(*, tracks_url: str, token: str, playlist_name: str) -> bytes:
+    return shortcut_plist(tracks_url=tracks_url, token=token, playlist_name=playlist_name)
 
 
-def shortcut_plist(*, tracks_url: str, playlist_name: str) -> bytes:
+def shortcut_plist(*, tracks_url: str, token: str, playlist_name: str) -> bytes:
     return plistlib.dumps(
-        workflow(tracks_url=tracks_url, playlist_name=playlist_name),
+        workflow(tracks_url=tracks_url, token=token, playlist_name=playlist_name),
         fmt=plistlib.FMT_XML,
     )
 
 
-def signed_shortcut(*, tracks_url: str, playlist_name: str) -> bytes:
-    unsigned = shortcut_plist(tracks_url=tracks_url, playlist_name=playlist_name)
+def signed_shortcut(*, tracks_url: str, token: str, playlist_name: str) -> bytes:
+    unsigned = shortcut_plist(tracks_url=tracks_url, token=token, playlist_name=playlist_name)
     cache = _cache_path(unsigned)
     if cache.is_file():
         data = cache.read_bytes()

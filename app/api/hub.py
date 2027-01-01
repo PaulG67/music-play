@@ -6,7 +6,7 @@ import asyncio
 
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.core.logging import logger
 from app.hub import config as hub_config
@@ -34,6 +34,22 @@ class AddTrackRequest(BaseModel):
     csv_text: str | None = None
 
     model_config = {"populate_by_name": True}
+
+    @field_validator("artist", "title", "album", "text", "youtube_url", "csv_text", mode="before")
+    @classmethod
+    def coerce_shortcut_text(cls, value):
+        if value is None or isinstance(value, str):
+            return value
+        if isinstance(value, (int, float)):
+            return str(value)
+        if isinstance(value, list):
+            return "\n".join(str(item) for item in value if item not in (None, ""))
+        if isinstance(value, dict):
+            for key in ("string", "text", "value", "title", "name"):
+                item = value.get(key)
+                if item not in (None, ""):
+                    return str(item)
+        return str(value)
 
     @model_validator(mode="after")
     def require_track_or_text(self):
@@ -225,6 +241,7 @@ async def download_shortcut(request: Request, filename: str | None = None):
         payload = await asyncio.to_thread(
             hub_shortcut.signed_shortcut,
             tracks_url=f"{_public_origin(request)}/api/tracks",
+            token=str(settings.get("shortcut_token") or ""),
             playlist_name=str(settings.get("default_playlist_name") or "Shazam"),
         )
     except hub_shortcut.ShortcutSignError as exc:

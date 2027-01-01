@@ -2884,7 +2884,6 @@
       }),
       element("ol", { class: "hub-steps" }, [
         element("li", { text: "Wenn iOS fragt: In Kurzbefehle öffnen und hinzufügen." }),
-        element("li", { text: "Beim Hinzufügen das Token von dieser Seite einfügen." }),
         element("li", { text: "Danach in Shazam: Senden an → Add 2 MusikPlay." }),
       ]),
       element("button", {
@@ -2952,7 +2951,7 @@
     choices.push({ value: "__new__", label: "Neue Playlist…", name: savedName });
     return configCard(
       "iPhone · Shazam",
-      "Auf dem iPhone speichert der Button den signierten Kurzbefehl „Add 2 MusikPlay“. In Kurzbefehle öffnen und beim Hinzufügen das Token einfügen — danach erscheint er in Shazam unter Senden an.",
+      "Auf dem iPhone speichert der Button den signierten Kurzbefehl „Add 2 MusikPlay“. In Kurzbefehle öffnen und hinzufügen — danach erscheint er in Shazam unter Senden an.",
       ICONS.phone,
       [
         element("div", { class: "settings-form" }, [
@@ -2990,7 +2989,6 @@
           ]),
           element("ol", { class: "hub-steps" }, [
             element("li", { text: "Button auf dem iPhone tippen und die signierte Datei in Kurzbefehle öffnen." }),
-            element("li", { text: "Beim Hinzufügen das Token von unten einfügen." }),
             element("li", { text: "In Shazam einen Titel erkennen, dann Senden an → Add 2 MusikPlay." }),
           ]),
           element("div", { class: "field field-span" }, [
