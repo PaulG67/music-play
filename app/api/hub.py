@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, model_validator
@@ -219,16 +221,20 @@ async def download_shortcut(request: Request, filename: str | None = None):
             return unauthorized_json()
         raise
     settings = hub_config.load()
-    payload = hub_shortcut.shortcut_bytes(
-        tracks_url=f"{_public_origin(request)}/api/tracks",
-        token=str(settings.get("shortcut_token") or ""),
-        playlist_name=str(settings.get("default_playlist_name") or "Shazam"),
-    )
+    try:
+        payload = await asyncio.to_thread(
+            hub_shortcut.signed_shortcut,
+            tracks_url=f"{_public_origin(request)}/api/tracks",
+            playlist_name=str(settings.get("default_playlist_name") or "Shazam"),
+        )
+    except hub_shortcut.ShortcutSignError as exc:
+        logger.warning("Kurzbefehl-Signatur fehlgeschlagen: {}", exc)
+        return Response(content=str(exc), status_code=502, media_type="text/plain; charset=utf-8")
     name = hub_shortcut.SHORTCUT_FILENAME
     encoded = "Add%202%20MusikPlay.shortcut"
     return Response(
         content=payload,
-        media_type="application/x-shortcut",
+        media_type="application/x-apple-shortcut",
         headers={
             "Content-Disposition": f'attachment; filename="{name}"; filename*=UTF-8\'\'{encoded}',
             "Cache-Control": "no-store",

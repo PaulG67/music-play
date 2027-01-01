@@ -258,7 +258,9 @@ Unter **Sync** wählst du, welche Playlists von Music Play, Navidrome und Jellyf
 (nur Titel, die in beiden Bibliotheken schon liegen). Downloads bleiben wie bisher
 im Player (**Nach Navidrome**).
 
-iPhone-Kurzbefehl unverändert: `POST /api/tracks` mit Header `X-MediaSync-Token`.
+iPhone-Kurzbefehl: unter **Konfig → iPhone · Shazam** den signierten Kurzbefehl speichern.
+Beim Hinzufügen das Token von derselben Seite einfügen. Der Kurzbefehl sendet weiter
+`POST /api/tracks` mit Header `X-MediaSync-Token`.
 
 ### MediaSync (optional, alter Container)
 
